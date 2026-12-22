@@ -1,0 +1,6 @@
+{
+  "name": "Parliamentary Data Research Assistant",
+  "description": "Collect, read, analyze, and rank official Lok Sabha and Rajya Sabha question-and-answer documents from sansad.in by numerical density and embedded tables, with AI newsroom briefs, spreadsheet exports, and saved reporting notes.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

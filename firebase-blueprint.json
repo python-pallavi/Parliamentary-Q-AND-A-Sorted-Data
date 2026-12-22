@@ -1,0 +1,218 @@
+{
+  "entities": {
+    "SavedStory": {
+      "title": "SavedStory",
+      "description": "A bookmarked parliamentary question-and-answer record with personal journalist notes and workflow status.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the owning journalist.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "questionKey": {
+          "type": "string",
+          "description": "Canonical parliamentary question identifier.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "house": {
+          "type": "string",
+          "enum": ["LS", "RS"],
+          "description": "House of Parliament."
+        },
+        "sessionLabel": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "questionNumber": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32
+        },
+        "questionType": {
+          "type": "string",
+          "enum": ["STARRED", "UNSTARRED", "SHORT_NOTICE", "OTHER"]
+        },
+        "subject": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 400
+        },
+        "ministry": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "sittingDate": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "compositeScore": {
+          "type": "number"
+        },
+        "tableCount": {
+          "type": "integer"
+        },
+        "numericTokenCount": {
+          "type": "integer"
+        },
+        "pdfUrl": {
+          "type": "string",
+          "maxLength": 600
+        },
+        "portalUrl": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "bookmarked": {
+          "type": "boolean"
+        },
+        "storyStatus": {
+          "type": "string",
+          "enum": ["to_pitch", "investigating", "filed", "archive"]
+        },
+        "tags": {
+          "type": "array",
+          "description": "Up to 8 short beat tags."
+        },
+        "personalNotes": {
+          "type": "string",
+          "maxLength": 8000
+        },
+        "suggestedHeadline": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "newsroomSummary": {
+          "type": "string",
+          "maxLength": 2000
+        },
+        "storyAngles": {
+          "type": "array",
+          "description": "Up to 5 story angles."
+        },
+        "keyFiguresSummary": {
+          "type": "string",
+          "maxLength": 2000
+        },
+        "tableTitles": {
+          "type": "array",
+          "description": "Up to 8 extracted table titles."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "userId",
+        "questionKey",
+        "house",
+        "sessionLabel",
+        "questionNumber",
+        "questionType",
+        "subject",
+        "ministry",
+        "sittingDate",
+        "compositeScore",
+        "tableCount",
+        "numericTokenCount",
+        "pdfUrl",
+        "portalUrl",
+        "bookmarked",
+        "storyStatus",
+        "tags",
+        "personalNotes",
+        "suggestedHeadline",
+        "newsroomSummary",
+        "storyAngles",
+        "keyFiguresSummary",
+        "tableTitles",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ResearchSnapshot": {
+      "title": "ResearchSnapshot",
+      "description": "Saved summary snapshot of a completed parliamentary research run.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "label": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "houseSelection": {
+          "type": "string",
+          "enum": ["LS", "RS", "BOTH"]
+        },
+        "sessionSummary": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 300
+        },
+        "totalCollected": {
+          "type": "integer"
+        },
+        "totalAnalyzed": {
+          "type": "integer"
+        },
+        "totalTablesFound": {
+          "type": "integer"
+        },
+        "totalNumericFigures": {
+          "type": "integer"
+        },
+        "topItems": {
+          "type": "array",
+          "description": "Up to 25 top-ranked summary entries."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "userId",
+        "label",
+        "houseSelection",
+        "sessionSummary",
+        "totalCollected",
+        "totalAnalyzed",
+        "totalTablesFound",
+        "totalNumericFigures",
+        "topItems",
+        "createdAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/savedStories/{storyId}": {
+      "schema": {
+        "$ref": "#/entities/SavedStory"
+      },
+      "description": "User-owned bookmarked parliamentary Q&A stories and personal reporting notes."
+    },
+    "/researchSnapshots/{snapshotId}": {
+      "schema": {
+        "$ref": "#/entities/ResearchSnapshot"
+      },
+      "description": "User-owned snapshots of completed parliamentary research runs."
+    }
+  }
+}
