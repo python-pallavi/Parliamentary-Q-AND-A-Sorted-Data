@@ -10,7 +10,7 @@ import { ExportsView } from './components/ExportsView.tsx';
 import { InspectionDrawer } from './components/InspectionDrawer.tsx';
 import { MastheadControls } from './components/MastheadControls.tsx';
 import { ProgressStrip } from './components/ProgressStrip.tsx';
-import { RankedLedger, type SortOption } from './components/RankedLedger.tsx';
+import { RankedLedger } from './components/RankedLedger.tsx';
 import { SavedNotesView } from './components/SavedNotesView.tsx';
 import { SessionsView } from './components/SessionsView.tsx';
 import {
@@ -23,9 +23,14 @@ import {
   buildGoogleSheetsTsv,
   buildRankedReportCsv,
   buildRankedReportMarkdown,
+  downloadRankedReportExcel,
   slugifyFilename,
   triggerFileDownload,
 } from './lib/exports.ts';
+import {
+  recalculateRecordAnalysis,
+  sortRecordsByDataRichness,
+} from './lib/scoring.ts';
 import {
   buildQuestionKey,
   deleteResearchSnapshot,
@@ -47,12 +52,6 @@ import type {
   SessionsDiscoveryResponse,
   StoryStatus,
 } from './types/parliament.ts';
-
-function compareSittingDates(a: string, b: string): number {
-  const pa = a.split('.').reverse().join('');
-  const pb = b.split('.').reverse().join('');
-  return pb.localeCompare(pa);
-}
 
 function dotDateToIso(dot: string): string {
   const parts = dot.split('.');
@@ -124,13 +123,12 @@ function ResearchDeskApp() {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const eventSourceRef = useRef<EventSource | null>(null);
 
-  // Filters & sorting
+  // Filters (sorting is locked to descending Data Richness Score everywhere)
   const [searchQuery, setSearchQuery] = useState('');
   const [ministryFilter, setMinistryFilter] = useState('');
   const [categoryFilter, setCategoryFilter] = useState<CategoryFilter>('ALL');
   const [tablesOnly, setTablesOnly] = useState(false);
   const [bookmarkedOnly, setBookmarkedOnly] = useState(false);
-  const [sortBy, setSortBy] = useState<SortOption>('score');
 
   // Local subtle toast notification
   const [toast, setToast] = useState<string | null>(null);
@@ -181,11 +179,11 @@ function ResearchDeskApp() {
     void reloadUserData(user.uid);
   }, [authReady, user, reloadUserData]);
 
-  const loadSessions = useCallback(async () => {
+  const loadSessions = useCallback(async (forceRefresh = false) => {
     setSessionsLoading(true);
     setSessionsError(null);
     try {
-      const res = await fetch('/api/sessions');
+      const res = await fetch(forceRefresh ? '/api/sessions?refresh=1' : '/api/sessions');
       if (!res.ok) {
         const body = await res.json().catch(() => ({}));
         throw new Error(body.error || `HTTP ${res.status}`);
@@ -703,7 +701,7 @@ function ResearchDeskApp() {
         label,
         houseSelection,
         sessionSummary: activeRunSubtitle || currentSessionSummary,
-        records,
+        records: sortedAllRecords,
       });
       setSnapshots((prev) => [snap, ...prev]);
       showToast('Session snapshot saved.');
@@ -724,9 +722,37 @@ function ResearchDeskApp() {
     return Array.from(new Set(records.map((r) => r.ministry).filter(Boolean))).sort();
   }, [records]);
 
+  // Authoritative descending Data Richness Score ranking across ALL collected documents
+  // (Data-rich, Mixed, and Theory-heavy compared together; never sorted by Question Number)
+  const sortedAllRecords = useMemo(() => {
+    const lsYearMap = new Map<string, number>();
+    const rsYearMap = new Map<number, number>();
+    if (sessions) {
+      for (const term of sessions.lokSabha.terms) {
+        for (const s of term.sessions) {
+          lsYearMap.set(`${s.termNumber || term.termNumber}-${s.sessionNumber}`, s.year);
+        }
+      }
+      for (const s of sessions.rajyaSabha.sessions) {
+        rsYearMap.set(s.sessionNumber, s.year);
+      }
+    }
+    return records
+      .map((rec) => {
+        const recalculated = recalculateRecordAnalysis(rec);
+        if (recalculated.sessionYear) return recalculated;
+        const year =
+          recalculated.house === 'LS'
+            ? lsYearMap.get(`${recalculated.termNumber || lsTerm}-${recalculated.sessionNumber}`)
+            : rsYearMap.get(recalculated.sessionNumber);
+        return year ? { ...recalculated, sessionYear: year } : recalculated;
+      })
+      .sort(sortRecordsByDataRichness);
+  }, [records, sessions, lsTerm]);
+
   const filteredAndSortedRecords = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    const list = records.filter((r) => {
+    return sortedAllRecords.filter((r) => {
       if (ministryFilter && r.ministry !== ministryFilter) return false;
       if (categoryFilter === 'FAILED' && r.status !== 'failed') return false;
       if (
@@ -746,47 +772,27 @@ function ResearchDeskApp() {
         r.askedBy.join(' '),
         r.analysis?.suggestedHeadline || '',
         r.analysis?.newsroomSummary || '',
+        r.analysis?.researchNotes || '',
+        r.analysis?.dataPeriod || '',
         r.errorMessage || '',
       ]
         .join(' ')
         .toLowerCase();
       return hay.includes(q);
     });
-
-    list.sort((a, b) => {
-      const aDone = a.analysis ? 1 : 0;
-      const bDone = b.analysis ? 1 : 0;
-      if (aDone !== bDone) return bDone - aDone;
-
-      if (sortBy === 'tables') {
-        const diff = (b.analysis?.tableCount || 0) - (a.analysis?.tableCount || 0);
-        if (diff !== 0) return diff;
-        return (b.analysis?.totalTableRows || 0) - (a.analysis?.totalTableRows || 0);
-      }
-      if (sortBy === 'numbers') {
-        return (b.analysis?.numericTokenCount || 0) - (a.analysis?.numericTokenCount || 0);
-      }
-      if (sortBy === 'date') {
-        return compareSittingDates(a.sittingDate, b.sittingDate);
-      }
-      return (b.analysis?.compositeScore || 0) - (a.analysis?.compositeScore || 0);
-    });
-
-    return list;
   }, [
-    records,
+    sortedAllRecords,
     searchQuery,
     ministryFilter,
     categoryFilter,
     tablesOnly,
     bookmarkedOnly,
     bookmarkedRecordIds,
-    sortBy,
   ]);
 
   const selectedRecord = useMemo(
-    () => records.find((r) => r.id === selectedId) || null,
-    [records, selectedId],
+    () => sortedAllRecords.find((r) => r.id === selectedId) || null,
+    [sortedAllRecords, selectedId],
   );
 
   const isRunning =
@@ -796,17 +802,22 @@ function ResearchDeskApp() {
 
   const reportTitle = activeRunTitle || `Parliamentary Data Report — ${currentSessionSummary}`;
 
-  // Export ALL records of the current date/session to Google Sheets CSV (with the 6 columns removed!)
+  // Export ALL records strictly ranked descending by Data Richness Score
+  const handleExportFullExcel = () => {
+    downloadRankedReportExcel(sortedAllRecords, reportTitle);
+    showToast(`Downloaded Excel workbook (${sortedAllRecords.length} ranked rows).`);
+  };
+
   const handleExportFullSheetsCsv = () => {
-    const csv = buildRankedReportCsv(records);
+    const csv = buildRankedReportCsv(sortedAllRecords);
     triggerFileDownload(csv, `${slugifyFilename(reportTitle)}-sheets.csv`, 'text/csv');
-    showToast(`Downloaded ${records.length} rows (ready for Google Sheets).`);
+    showToast(`Downloaded ${sortedAllRecords.length} ranked rows for Google Sheets.`);
   };
 
   const handleCopyFullSheetsTsv = async (): Promise<boolean> => {
     try {
-      await navigator.clipboard.writeText(buildGoogleSheetsTsv(records));
-      showToast('Copied table — paste straight into Google Sheets.');
+      await navigator.clipboard.writeText(buildGoogleSheetsTsv(sortedAllRecords));
+      showToast('Copied ranked table — paste straight into Google Sheets.');
       return true;
     } catch {
       showToast('Unable to copy to clipboard.');
@@ -814,16 +825,21 @@ function ResearchDeskApp() {
     }
   };
 
+  const handleExportFilteredExcel = () => {
+    downloadRankedReportExcel(filteredAndSortedRecords, reportTitle);
+    showToast(`Downloaded Excel workbook (${filteredAndSortedRecords.length} ranked rows).`);
+  };
+
   const handleExportFilteredCsv = () => {
     const csv = buildRankedReportCsv(filteredAndSortedRecords);
     triggerFileDownload(csv, `${slugifyFilename(reportTitle)}-sheets.csv`, 'text/csv');
-    showToast(`Exported ${filteredAndSortedRecords.length} rows to Sheet CSV.`);
+    showToast(`Exported ${filteredAndSortedRecords.length} ranked rows to Sheet CSV.`);
   };
 
   const handleExportMarkdown = () => {
     const md = buildRankedReportMarkdown(filteredAndSortedRecords, reportTitle);
     triggerFileDownload(md, `${slugifyFilename(reportTitle)}-digest.md`, 'text/markdown');
-    showToast(`Exported Markdown digest (${filteredAndSortedRecords.length} records).`);
+    showToast(`Exported ranked Markdown digest (${filteredAndSortedRecords.length} records).`);
   };
 
   return (
@@ -844,7 +860,7 @@ function ResearchDeskApp() {
               sessions={sessions}
               sessionsLoading={sessionsLoading}
               sessionsError={sessionsError}
-              onRefreshSessions={() => void loadSessions()}
+              onRefreshSessions={() => void loadSessions(true)}
               searchMode={searchMode}
               onSearchModeChange={setSearchMode}
               houseSelection={houseSelection}
@@ -878,9 +894,10 @@ function ResearchDeskApp() {
             <SummaryBreakdownCard
               title={activeRunTitle || reportTitle}
               subtitle={activeRunSubtitle}
-              records={records}
+              records={sortedAllRecords}
               activeCategoryFilter={categoryFilter}
               onSelectCategoryFilter={setCategoryFilter}
+              onExportExcel={handleExportFullExcel}
               onExportSheetsCsv={handleExportFullSheetsCsv}
               onCopySheetsTsv={handleCopyFullSheetsTsv}
               onRetryFailed={() => void handleRetryFailed()}
@@ -889,7 +906,7 @@ function ResearchDeskApp() {
 
             <RankedLedger
               records={filteredAndSortedRecords}
-              allRecordsCount={records.length}
+              allRecordsCount={sortedAllRecords.length}
               selectedId={selectedId}
               onSelectRecord={(r) => setSelectedId(r.id)}
               bookmarkedIds={bookmarkedRecordIds}
@@ -906,8 +923,7 @@ function ResearchDeskApp() {
               onTablesOnlyChange={setTablesOnly}
               bookmarkedOnly={bookmarkedOnly}
               onBookmarkedOnlyChange={setBookmarkedOnly}
-              sortBy={sortBy}
-              onSortByChange={setSortBy}
+              onExportExcel={handleExportFilteredExcel}
               onExportCsv={handleExportFilteredCsv}
               onExportMarkdown={handleExportMarkdown}
               onStartQuickRun={startResearch}

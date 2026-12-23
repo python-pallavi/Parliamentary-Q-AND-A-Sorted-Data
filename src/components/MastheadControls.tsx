@@ -60,6 +60,31 @@ function formatReadableDotDate(dot: string): string {
   return d.toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' });
 }
 
+function formatSessionDateRange(session: {
+  firstSittingDate?: string;
+  lastSittingDate?: string;
+  isOngoing?: boolean;
+}): string {
+  if (session.firstSittingDate && session.lastSittingDate) {
+    if (session.firstSittingDate === session.lastSittingDate) {
+      return `(${session.firstSittingDate})`;
+    }
+    return `(${session.firstSittingDate} – ${session.lastSittingDate})`;
+  }
+  return '';
+}
+
+function formatSessionOptionLabel(session: {
+  sessionNumber: number;
+  firstSittingDate?: string;
+  lastSittingDate?: string;
+  isOngoing?: boolean;
+}): string {
+  const range = formatSessionDateRange(session);
+  const ongoing = session.isOngoing ? ' – Ongoing' : '';
+  return `Session (${session.sessionNumber})${range ? ` ${range}` : ''}${ongoing}`;
+}
+
 export function MastheadControls({
   sessions,
   sessionsLoading,
@@ -146,7 +171,7 @@ export function MastheadControls({
           </div>
 
           {/* Latest auto-detected session summary */}
-          <div className="shrink-0 bg-[#F4F0E8] border border-[#E2DBD0] px-5 py-3.5 min-w-[280px]">
+          <div className="shrink-0 bg-[#F4F0E8] border border-[#E2DBD0] px-5 py-3.5 min-w-[360px]">
             <div className="flex items-center justify-between gap-4 mb-2">
               <span className="text-xs font-medium text-[#57534E]">Latest detected sessions</span>
               <button
@@ -164,21 +189,19 @@ export function MastheadControls({
             ) : sessionsError && !sessions ? (
               <p className="text-xs text-[#8B2E1E]">{sessionsError}</p>
             ) : (
-              <div className="space-y-1 text-xs font-mono tabular-nums text-[#1C1917]">
+              <div className="space-y-1.5 text-xs font-mono tabular-nums text-[#1C1917]">
                 <div className="flex items-center justify-between gap-4">
-                  <span className="font-sans text-[#8B2E1E] font-medium">Lok Sabha</span>
-                  <span>
+                  <span className="font-sans text-[#8B2E1E] font-medium shrink-0">Lok Sabha</span>
+                  <span className="text-right">
                     {latestLs
-                      ? `${latestLs.termNumber}th · S${latestLs.sessionNumber} · ${latestLs.year}`
+                      ? `${latestLs.termNumber}th · ${formatSessionOptionLabel(latestLs)}`
                       : 'Unavailable'}
                   </span>
                 </div>
                 <div className="flex items-center justify-between gap-4">
-                  <span className="font-sans text-[#1B4332] font-medium">Rajya Sabha</span>
-                  <span>
-                    {latestRs
-                      ? `Session ${latestRs.sessionNumber} · ${latestRs.year}`
-                      : 'Unavailable'}
+                  <span className="font-sans text-[#1B4332] font-medium shrink-0">Rajya Sabha</span>
+                  <span className="text-right">
+                    {latestRs ? formatSessionOptionLabel(latestRs) : 'Unavailable'}
                   </span>
                 </div>
               </div>
@@ -227,37 +250,36 @@ export function MastheadControls({
         </div>
 
         {/* Main Control Grid */}
-        <div className="pt-4 grid grid-cols-1 lg:grid-cols-12 gap-4 items-end">
-          {/* House segmented selector (always visible) */}
-          <div className="lg:col-span-3">
-            <label className="block text-xs font-medium text-[#57534E] mb-1.5">House</label>
-            <div className="grid grid-cols-3 bg-[#F4F0E8] border border-[#E2DBD0] p-0.5">
-              {HOUSE_OPTIONS.map((opt) => {
-                const active = houseSelection === opt.id;
-                return (
-                  <button
-                    key={opt.id}
-                    type="button"
-                    disabled={isRunning}
-                    onClick={() => onHouseChange(opt.id)}
-                    className={`py-2 px-2 text-xs font-medium whitespace-nowrap transition-colors cursor-pointer disabled:opacity-60 ${
-                      active
-                        ? 'bg-white text-[#1C1917] shadow-xs'
-                        : 'text-[#57534E] hover:text-[#1C1917]'
-                    }`}
-                  >
-                    {opt.label}
-                  </button>
-                );
-              })}
-            </div>
-          </div>
+        {searchMode === 'session' ? (
+          <div className="pt-4 space-y-3">
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-end">
+              {/* House segmented selector */}
+              <div className="lg:col-span-3">
+                <label className="block text-xs font-medium text-[#57534E] mb-1.5">House</label>
+                <div className="grid grid-cols-3 bg-[#F4F0E8] border border-[#E2DBD0] p-0.5">
+                  {HOUSE_OPTIONS.map((opt) => {
+                    const active = houseSelection === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        disabled={isRunning}
+                        onClick={() => onHouseChange(opt.id)}
+                        className={`py-2 px-2 text-xs font-medium whitespace-nowrap transition-colors cursor-pointer disabled:opacity-60 ${
+                          active
+                            ? 'bg-white text-[#1C1917] shadow-xs'
+                            : 'text-[#57534E] hover:text-[#1C1917]'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
 
-          {/* Complete Session Mode Controls */}
-          {searchMode === 'session' && (
-            <>
               {(houseSelection === 'LS' || houseSelection === 'BOTH') && (
-                <div className={houseSelection === 'BOTH' ? 'lg:col-span-3' : 'lg:col-span-4'}>
+                <div className={houseSelection === 'BOTH' ? 'lg:col-span-5' : 'lg:col-span-5'}>
                   <label htmlFor="ls-session-select" className="block text-xs font-medium text-[#57534E] mb-1.5">
                     Lok Sabha Session
                   </label>
@@ -268,7 +290,7 @@ export function MastheadControls({
                       value={lsTerm}
                       disabled={isRunning || !sessions}
                       onChange={(e) => onLsTermChange(Number(e.target.value))}
-                      className="w-[78px] bg-white border border-[#CFC6B8] px-2 py-2 text-xs font-mono text-[#1C1917] focus:outline-none focus:border-[#8B2E1E] disabled:opacity-60"
+                      className="w-[74px] shrink-0 bg-white border border-[#CFC6B8] px-2 py-2 text-xs font-mono text-[#1C1917] focus:outline-none focus:border-[#8B2E1E] disabled:opacity-60"
                     >
                       {(sessions?.lokSabha.terms || [{ termNumber: 18, sessions: [] }]).map((t) => (
                         <option key={t.termNumber} value={t.termNumber}>
@@ -281,11 +303,11 @@ export function MastheadControls({
                       value={lsSession}
                       disabled={isRunning || lsSessionOptions.length === 0}
                       onChange={(e) => onLsSessionChange(Number(e.target.value))}
-                      className="flex-1 min-w-0 bg-white border border-[#CFC6B8] px-2.5 py-2 text-xs font-mono text-[#1C1917] focus:outline-none focus:border-[#8B2E1E] disabled:opacity-60"
+                      className="flex-1 min-w-0 bg-white border border-[#CFC6B8] px-2.5 py-2 text-xs font-mono tabular-nums text-[#1C1917] focus:outline-none focus:border-[#8B2E1E] disabled:opacity-60"
                     >
                       {lsSessionOptions.map((s) => (
                         <option key={s.sessionNumber} value={s.sessionNumber}>
-                          Session {s.sessionNumber} ({s.year})
+                          {formatSessionOptionLabel(s)}
                         </option>
                       ))}
                     </select>
@@ -294,7 +316,7 @@ export function MastheadControls({
               )}
 
               {(houseSelection === 'RS' || houseSelection === 'BOTH') && (
-                <div className={houseSelection === 'BOTH' ? 'lg:col-span-2' : 'lg:col-span-4'}>
+                <div className={houseSelection === 'BOTH' ? 'lg:col-span-4' : 'lg:col-span-5'}>
                   <label htmlFor="rs-session-select" className="block text-xs font-medium text-[#57534E] mb-1.5">
                     Rajya Sabha Session
                   </label>
@@ -303,40 +325,133 @@ export function MastheadControls({
                     value={rsSession}
                     disabled={isRunning || rsSessionOptions.length === 0}
                     onChange={(e) => onRsSessionChange(Number(e.target.value))}
-                    className="w-full bg-white border border-[#CFC6B8] px-2.5 py-2 text-xs font-mono text-[#1C1917] focus:outline-none focus:border-[#1B4332] disabled:opacity-60"
+                    className="w-full bg-white border border-[#CFC6B8] px-2.5 py-2 text-xs font-mono tabular-nums text-[#1C1917] focus:outline-none focus:border-[#1B4332] disabled:opacity-60"
                   >
                     {rsSessionOptions.map((s) => (
                       <option key={s.sessionNumber} value={s.sessionNumber}>
-                        Session {s.sessionNumber} ({s.year})
+                        {formatSessionOptionLabel(s)}
                       </option>
                     ))}
                   </select>
                 </div>
               )}
 
-              <div className={houseSelection === 'BOTH' ? 'lg:col-span-2' : 'lg:col-span-3'}>
-                <label htmlFor="max-docs-select" className="block text-xs font-medium text-[#57534E] mb-1.5">
-                  Scope
-                </label>
-                <select
-                  id="max-docs-select"
-                  value={maxDocs}
-                  disabled={isRunning}
-                  onChange={(e) => onMaxDocsChange(Number(e.target.value))}
-                  className="w-full bg-white border border-[#CFC6B8] px-2.5 py-2 text-xs font-mono text-[#1C1917] focus:outline-none focus:border-[#8B2E1E] disabled:opacity-60"
-                >
-                  <option value={0}>All documents (Complete)</option>
-                  <option value={25}>First 25 docs</option>
-                  <option value={50}>First 50 docs</option>
-                  <option value={100}>First 100 docs</option>
-                  <option value={250}>First 250 docs</option>
-                </select>
-              </div>
-            </>
-          )}
+              {houseSelection !== 'BOTH' && (
+                <div className="lg:col-span-2">
+                  <label htmlFor="max-docs-select" className="block text-xs font-medium text-[#57534E] mb-1.5">
+                    Scope
+                  </label>
+                  <select
+                    id="max-docs-select"
+                    value={maxDocs}
+                    disabled={isRunning}
+                    onChange={(e) => onMaxDocsChange(Number(e.target.value))}
+                    className="w-full bg-white border border-[#CFC6B8] px-2.5 py-2 text-xs font-mono text-[#1C1917] focus:outline-none focus:border-[#8B2E1E] disabled:opacity-60"
+                  >
+                    <option value={0}>All documents</option>
+                    <option value={25}>First 25 docs</option>
+                    <option value={50}>First 50 docs</option>
+                    <option value={100}>First 100 docs</option>
+                    <option value={250}>First 250 docs</option>
+                  </select>
+                </div>
+              )}
 
-          {/* Date-Wise Mode Controls */}
-          {searchMode === 'date' && (
+              {houseSelection !== 'BOTH' && (
+                <div className="lg:col-span-2 flex gap-2">
+                  {isRunning ? (
+                    <button
+                      type="button"
+                      onClick={onStopResearch}
+                      className="w-full inline-flex items-center justify-center gap-2 py-2 px-4 text-sm font-medium bg-[#1C1917] text-white hover:bg-[#3A3532] transition-colors whitespace-nowrap cursor-pointer"
+                    >
+                      <Square className="w-3.5 h-3.5 fill-current" />
+                      Stop Run
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={onStartResearch}
+                      className="w-full py-2 px-4 text-sm font-medium bg-[#8B2E1E] text-white hover:bg-[#722416] transition-colors whitespace-nowrap cursor-pointer disabled:opacity-50"
+                    >
+                      Start Research
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
+
+            {houseSelection === 'BOTH' && (
+              <div className="flex flex-wrap items-end justify-end gap-4">
+                <div className="w-56">
+                  <label htmlFor="max-docs-select" className="block text-xs font-medium text-[#57534E] mb-1.5">
+                    Scope
+                  </label>
+                  <select
+                    id="max-docs-select"
+                    value={maxDocs}
+                    disabled={isRunning}
+                    onChange={(e) => onMaxDocsChange(Number(e.target.value))}
+                    className="w-full bg-white border border-[#CFC6B8] px-2.5 py-2 text-xs font-mono text-[#1C1917] focus:outline-none focus:border-[#8B2E1E] disabled:opacity-60"
+                  >
+                    <option value={0}>All documents (Complete)</option>
+                    <option value={25}>First 25 docs</option>
+                    <option value={50}>First 50 docs</option>
+                    <option value={100}>First 100 docs</option>
+                    <option value={250}>First 250 docs</option>
+                  </select>
+                </div>
+                <div className="w-48">
+                  {isRunning ? (
+                    <button
+                      type="button"
+                      onClick={onStopResearch}
+                      className="w-full inline-flex items-center justify-center gap-2 py-2 px-4 text-sm font-medium bg-[#1C1917] text-white hover:bg-[#3A3532] transition-colors whitespace-nowrap cursor-pointer"
+                    >
+                      <Square className="w-3.5 h-3.5 fill-current" />
+                      Stop Run
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={onStartResearch}
+                      className="w-full py-2 px-4 text-sm font-medium bg-[#8B2E1E] text-white hover:bg-[#722416] transition-colors whitespace-nowrap cursor-pointer disabled:opacity-50"
+                    >
+                      Start Research
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
+          </div>
+        ) : (
+          <div className="pt-4 grid grid-cols-1 lg:grid-cols-12 gap-4 items-end">
+            {/* House segmented selector */}
+            <div className="lg:col-span-3">
+              <label className="block text-xs font-medium text-[#57534E] mb-1.5">House</label>
+              <div className="grid grid-cols-3 bg-[#F4F0E8] border border-[#E2DBD0] p-0.5">
+                {HOUSE_OPTIONS.map((opt) => {
+                  const active = houseSelection === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      disabled={isRunning}
+                      onClick={() => onHouseChange(opt.id)}
+                      className={`py-2 px-2 text-xs font-medium whitespace-nowrap transition-colors cursor-pointer disabled:opacity-60 ${
+                        active
+                          ? 'bg-white text-[#1C1917] shadow-xs'
+                          : 'text-[#57534E] hover:text-[#1C1917]'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Date-Wise Mode Controls */}
             <div className="lg:col-span-7">
               <label htmlFor="date-picker-input" className="block text-xs font-medium text-[#57534E] mb-1.5">
                 Sitting Date (collects all questions published on this date)
@@ -371,31 +486,31 @@ export function MastheadControls({
                 })}
               </div>
             </div>
-          )}
 
-          {/* Primary Start / Stop CTA */}
-          <div className="lg:col-span-2 flex gap-2">
-            {isRunning ? (
-              <button
-                type="button"
-                onClick={onStopResearch}
-                className="w-full inline-flex items-center justify-center gap-2 py-2 px-4 text-sm font-medium bg-[#1C1917] text-white hover:bg-[#3A3532] transition-colors whitespace-nowrap cursor-pointer"
-              >
-                <Square className="w-3.5 h-3.5 fill-current" />
-                Stop Run
-              </button>
-            ) : (
-              <button
-                type="button"
-                onClick={onStartResearch}
-                disabled={searchMode === 'date' && !selectedDateIso}
-                className="w-full py-2 px-4 text-sm font-medium bg-[#8B2E1E] text-white hover:bg-[#722416] transition-colors whitespace-nowrap cursor-pointer disabled:opacity-50"
-              >
-                Start Research
-              </button>
-            )}
+            {/* Primary Start / Stop CTA */}
+            <div className="lg:col-span-2 flex gap-2">
+              {isRunning ? (
+                <button
+                  type="button"
+                  onClick={onStopResearch}
+                  className="w-full inline-flex items-center justify-center gap-2 py-2 px-4 text-sm font-medium bg-[#1C1917] text-white hover:bg-[#3A3532] transition-colors whitespace-nowrap cursor-pointer"
+                >
+                  <Square className="w-3.5 h-3.5 fill-current" />
+                  Stop Run
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={onStartResearch}
+                  disabled={!selectedDateIso}
+                  className="w-full py-2 px-4 text-sm font-medium bg-[#8B2E1E] text-white hover:bg-[#722416] transition-colors whitespace-nowrap cursor-pointer disabled:opacity-50"
+                >
+                  Start Research
+                </button>
+              )}
+            </div>
           </div>
-        </div>
+        )}
 
         {/* Quiet secondary row for Question Type scope and session period context */}
         <div className="mt-4 flex flex-wrap items-center justify-between gap-4 text-xs text-[#57534E]">
@@ -425,15 +540,19 @@ export function MastheadControls({
           </div>
 
           <div className="flex flex-wrap items-center gap-2 font-mono text-[11px] text-[#78716C]">
-            {searchMode === 'session' && (houseSelection === 'LS' || houseSelection === 'BOTH') && selectedLsInfo?.sessionPeriod && (
-              <span>LS: {selectedLsInfo.sessionPeriod}</span>
+            {searchMode === 'session' && (houseSelection === 'LS' || houseSelection === 'BOTH') && selectedLsInfo && (
+              <span>
+                LS: {formatSessionOptionLabel(selectedLsInfo)} ({selectedLsInfo.sittingDates.length} sitting{selectedLsInfo.sittingDates.length === 1 ? '' : 's'})
+              </span>
             )}
             {searchMode === 'session' &&
               houseSelection === 'BOTH' &&
-              selectedLsInfo?.sessionPeriod &&
-              selectedRsInfo?.sessionPeriod && <span aria-hidden="true">·</span>}
-            {searchMode === 'session' && (houseSelection === 'RS' || houseSelection === 'BOTH') && selectedRsInfo?.sessionPeriod && (
-              <span>RS: {selectedRsInfo.sessionPeriod}</span>
+              selectedLsInfo &&
+              selectedRsInfo && <span aria-hidden="true">·</span>}
+            {searchMode === 'session' && (houseSelection === 'RS' || houseSelection === 'BOTH') && selectedRsInfo && (
+              <span>
+                RS: {formatSessionOptionLabel(selectedRsInfo)} ({selectedRsInfo.sittingDates.length} sitting{selectedRsInfo.sittingDates.length === 1 ? '' : 's'})
+              </span>
             )}
             {searchMode === 'date' && selectedDateIso && (
               <span>Auto-matches the exact Parliament session containing {selectedDateIso}</span>

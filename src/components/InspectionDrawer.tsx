@@ -551,23 +551,32 @@ export function InspectionDrawer({
                 <>
                   <div className="bg-white border border-[#E2DBD0] p-5 flex flex-col sm:flex-row sm:items-end justify-between gap-4">
                     <div>
-                      <p className="text-xs text-[#78716C]">Weighted Data Richness Score</p>
+                      <p className="text-xs text-[#78716C]">Data Richness Score (7 Criteria)</p>
                       <p className="mt-1 font-mono text-4xl font-semibold tabular-nums text-[#1C1917]">
                         {analysis.compositeScore.toFixed(1)}
                         <span className="text-base font-normal text-[#78716C]"> / 100</span>
                       </p>
+                      {analysis.researchNotes && (
+                        <p className="mt-2 text-xs text-[#57534E] max-w-md">{analysis.researchNotes}</p>
+                      )}
                     </div>
-                    <div className="flex gap-6 text-xs font-mono tabular-nums">
+                    <div className="flex flex-wrap gap-5 text-xs font-mono tabular-nums">
                       <div>
-                        <p className="text-[#78716C] font-sans">Embedded Tables</p>
-                        <p className="text-lg font-semibold text-[#78350F]">
-                          {analysis.tableRichnessScore.toFixed(1)} / 55
+                        <p className="text-[#78716C] font-sans">Data Period</p>
+                        <p className="text-sm font-semibold text-[#1C1917]">
+                          {analysis.dataPeriod || 'Not specified'}
                         </p>
                       </div>
                       <div>
-                        <p className="text-[#78716C] font-sans">Numerical Density</p>
-                        <p className="text-lg font-semibold text-[#1B4332]">
-                          {analysis.numericDensityScore.toFixed(1)} / 45
+                        <p className="text-[#78716C] font-sans">Outside-table stats</p>
+                        <p className="text-sm font-semibold text-[#1B4332]">
+                          {(analysis.outsideTableNumericCount || 0).toLocaleString('en-IN')}
+                        </p>
+                      </div>
+                      <div>
+                        <p className="text-[#78716C] font-sans">Tables / Cells</p>
+                        <p className="text-sm font-semibold text-[#78350F]">
+                          {analysis.tableCount} / {analysis.totalTableCells.toLocaleString('en-IN')}
                         </p>
                       </div>
                     </div>
@@ -577,7 +586,13 @@ export function InspectionDrawer({
                     {analysis.scoreBreakdown.map((item) => {
                       const pct = item.maxPoints > 0 ? (item.points / item.maxPoints) * 100 : 0;
                       const barColor =
-                        item.category === 'tables' ? 'bg-[#78350F]' : 'bg-[#1B4332]';
+                        item.category === 'tables'
+                          ? 'bg-[#78350F]'
+                          : item.category === 'journalism'
+                            ? 'bg-[#8B2E1E]'
+                            : item.category === 'years' || item.category === 'geography'
+                              ? 'bg-[#1B4332]'
+                              : 'bg-[#1C1917]';
                       return (
                         <div key={item.label} className="p-4">
                           <div className="flex items-baseline justify-between gap-4 mb-1">

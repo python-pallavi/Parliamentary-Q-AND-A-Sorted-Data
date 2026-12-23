@@ -35,9 +35,10 @@ app.get('/api/health', (_req, res) => {
   res.json({ ok: true, service: 'parliamentary-data-research-assistant' });
 });
 
-app.get('/api/sessions', async (_req, res) => {
+app.get('/api/sessions', async (req, res) => {
   try {
-    const sessions = await discoverSessions();
+    const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
+    const sessions = await discoverSessions(forceRefresh);
     res.json(sessions);
   } catch (err) {
     const message = err instanceof Error ? err.message : 'Unable to reach official Parliament portals';
@@ -165,6 +166,7 @@ app.get('/api/research/stream', async (req, res) => {
   try {
     const warnings: string[] = [];
     const resolvedParts: string[] = [];
+    let discoveredMeta: Awaited<ReturnType<typeof discoverSessions>> | null = null;
 
     // Resolve matching session(s) automatically for date mode or missing session numbers
     if (mode === 'date' || !lsSession || !rsSession) {
@@ -176,6 +178,7 @@ app.get('/api/research/stream', async (req, res) => {
             : 'Detecting latest Parliament sessions from sansad.in…',
       });
       const discovered = await discoverSessions();
+      discoveredMeta = discovered;
 
       if (mode === 'date') {
         const matched = resolveSessionsForDate(discovered, sittingDate);
@@ -288,6 +291,34 @@ app.get('/api/research/stream', async (req, res) => {
     if (signal.aborted) {
       res.end();
       return;
+    }
+
+    // Attach official session year from discovered portal metadata when available
+    try {
+      if (!discoveredMeta) {
+        discoveredMeta = await discoverSessions();
+      }
+      const lsYearMap = new Map<string, number>();
+      for (const term of discoveredMeta.lokSabha.terms) {
+        for (const s of term.sessions) {
+          lsYearMap.set(`${s.termNumber || term.termNumber}-${s.sessionNumber}`, s.year);
+        }
+      }
+      const rsYearMap = new Map<number, number>();
+      for (const s of discoveredMeta.rajyaSabha.sessions) {
+        rsYearMap.set(s.sessionNumber, s.year);
+      }
+      for (const rec of collected) {
+        if (rec.house === 'LS') {
+          const y = lsYearMap.get(`${rec.termNumber || lsTerm}-${rec.sessionNumber}`);
+          if (y) rec.sessionYear = y;
+        } else {
+          const y = rsYearMap.get(rec.sessionNumber);
+          if (y) rec.sessionYear = y;
+        }
+      }
+    } catch {
+      // Keep original sessionLabel if session discovery is temporarily unreachable
     }
 
     const finalQueue = maxDocs > 0 ? collected.slice(0, maxDocs) : collected;

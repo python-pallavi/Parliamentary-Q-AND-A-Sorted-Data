@@ -1,6 +1,8 @@
 import {
   Bookmark,
   Download,
+  ExternalLink,
+  FileSpreadsheet,
   FileText,
   RotateCcw,
   Search,
@@ -9,8 +11,6 @@ import {
 import { formatContentCategory } from '../lib/scoring.ts';
 import type { QuestionRecord } from '../types/parliament.ts';
 import type { CategoryFilter } from './SummaryBreakdownCard.tsx';
-
-export type SortOption = 'score' | 'tables' | 'numbers' | 'date';
 
 interface RankedLedgerProps {
   records: QuestionRecord[];
@@ -32,16 +32,15 @@ interface RankedLedgerProps {
   onTablesOnlyChange: (v: boolean) => void;
   bookmarkedOnly: boolean;
   onBookmarkedOnlyChange: (v: boolean) => void;
-  sortBy: SortOption;
-  onSortByChange: (s: SortOption) => void;
 
+  onExportExcel: () => void;
   onExportCsv: () => void;
   onExportMarkdown: () => void;
   onStartQuickRun: () => void;
   isRunning: boolean;
 }
 
-function formatQuestionType(type: string): string {
+function formatQuestionTypeShort(type: string): string {
   if (type === 'STARRED') return 'Starred';
   if (type === 'UNSTARRED') return 'Unstarred';
   if (type === 'SHORT_NOTICE') return 'Short Notice';
@@ -52,6 +51,16 @@ function categoryColor(cat: string): string {
   if (cat === 'data_rich') return 'text-[#78350F] font-semibold';
   if (cat === 'mixed') return 'text-[#1B4332] font-medium';
   return 'text-[#57534E]';
+}
+
+function getSafeHttpsUrl(record: QuestionRecord): string | null {
+  const candidate = record.pdfUrl || record.docUrl || record.portalUrl || '';
+  try {
+    const u = new URL(candidate);
+    return u.protocol === 'https:' ? u.toString() : null;
+  } catch {
+    return null;
+  }
 }
 
 export function RankedLedger({
@@ -73,15 +82,14 @@ export function RankedLedger({
   onTablesOnlyChange,
   bookmarkedOnly,
   onBookmarkedOnlyChange,
-  sortBy,
-  onSortByChange,
+  onExportExcel,
   onExportCsv,
   onExportMarkdown,
   onStartQuickRun,
   isRunning,
 }: RankedLedgerProps) {
   return (
-    <section className="max-w-[1380px] mx-auto px-6 py-8">
+    <section className="max-w-[1460px] mx-auto px-6 py-8">
       {/* Toolbar */}
       <div className="flex flex-col gap-4 pb-5 border-b border-[#E2DBD0]">
         <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-4">
@@ -92,7 +100,7 @@ export function RankedLedger({
                 type="search"
                 value={searchQuery}
                 onChange={(e) => onSearchChange(e.target.value)}
-                placeholder="Search subject, ministry, MP, figure…"
+                placeholder="Search subject, ministry, notes, MP…"
                 className="w-full bg-white border border-[#CFC6B8] pl-9 pr-3 py-2 text-xs text-[#1C1917] placeholder:text-[#78716C] focus:outline-none focus:border-[#8B2E1E]"
               />
             </div>
@@ -138,21 +146,21 @@ export function RankedLedger({
             </button>
           </div>
 
-          <div className="flex flex-wrap items-center gap-3 shrink-0">
-            <div className="flex items-center gap-2 text-xs text-[#57534E]">
-              <span>Sort by</span>
-              <select
-                aria-label="Sort results"
-                value={sortBy}
-                onChange={(e) => onSortByChange(e.target.value as SortOption)}
-                className="bg-white border border-[#CFC6B8] px-2.5 py-2 text-xs text-[#1C1917] focus:outline-none focus:border-[#8B2E1E]"
-              >
-                <option value="score">Data Richness Score</option>
-                <option value="tables">Tables Found</option>
-                <option value="numbers">Numeric Density</option>
-                <option value="date">Sitting Date</option>
-              </select>
-            </div>
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <span className="text-xs text-[#57534E] pr-2">
+              Sorted by <strong className="text-[#1C1917] font-medium">Data Richness Score</strong>{' '}
+              (Highest → Lowest)
+            </span>
+
+            <button
+              type="button"
+              disabled={records.length === 0}
+              onClick={onExportExcel}
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium bg-[#1B4332] text-white hover:bg-[#143326] transition-colors whitespace-nowrap cursor-pointer disabled:opacity-40"
+            >
+              <FileSpreadsheet className="w-3.5 h-3.5" />
+              Excel (.xlsx)
+            </button>
 
             <button
               type="button"
@@ -176,30 +184,35 @@ export function RankedLedger({
           </div>
         </div>
 
-        {/* Category segmented filter tabs */}
-        <div className="flex flex-wrap items-center gap-1">
-          {(
-            [
-              { id: 'ALL', label: 'All documents' },
-              { id: 'data_rich', label: 'Data-rich' },
-              { id: 'mixed', label: 'Mixed' },
-              { id: 'theory_heavy', label: 'Theory-heavy' },
-              { id: 'FAILED', label: 'Failed' },
-            ] as Array<{ id: CategoryFilter; label: string }>
-          ).map((tab) => (
-            <button
-              key={tab.id}
-              type="button"
-              onClick={() => onCategoryFilterChange(tab.id)}
-              className={`px-3 py-1 text-xs font-medium border-b-2 transition-colors whitespace-nowrap cursor-pointer ${
-                categoryFilter === tab.id
-                  ? 'text-[#1C1917] border-[#8B2E1E]'
-                  : 'text-[#57534E] border-transparent hover:text-[#1C1917]'
-              }`}
-            >
-              {tab.label}
-            </button>
-          ))}
+        {/* Category segmented filter tabs — filter only, never alters ranking order */}
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-1">
+            {(
+              [
+                { id: 'ALL', label: 'All documents' },
+                { id: 'data_rich', label: 'Data-rich' },
+                { id: 'mixed', label: 'Mixed' },
+                { id: 'theory_heavy', label: 'Theory-heavy' },
+                { id: 'FAILED', label: 'Failed' },
+              ] as Array<{ id: CategoryFilter; label: string }>
+            ).map((tab) => (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => onCategoryFilterChange(tab.id)}
+                className={`px-3 py-1 text-xs font-medium border-b-2 transition-colors whitespace-nowrap cursor-pointer ${
+                  categoryFilter === tab.id
+                    ? 'text-[#1C1917] border-[#8B2E1E]'
+                    : 'text-[#57534E] border-transparent hover:text-[#1C1917]'
+                }`}
+              >
+                {tab.label}
+              </button>
+            ))}
+          </div>
+          <span className="text-[11px] text-[#78716C]">
+            Data-rich, Mixed, and Theory-heavy are ranked together strictly by Data Richness Score.
+          </span>
         </div>
       </div>
 
@@ -207,12 +220,13 @@ export function RankedLedger({
       {allRecordsCount === 0 && !isRunning && (
         <div className="py-20 text-center border-b border-[#E2DBD0]">
           <h2 className="font-serif text-2xl font-medium text-[#1C1917]">
-            Ready to inspect Lok Sabha and Rajya Sabha replies
+            Ready to rank Lok Sabha and Rajya Sabha replies
           </h2>
           <p className="mt-2.5 text-sm text-[#57534E] max-w-xl mx-auto leading-relaxed">
             Choose <strong>Complete Session</strong> or <strong>Select Date</strong> above, pick
-            Lok Sabha, Rajya Sabha, or Both Houses, and click Start Research. Every official DOCX
-            and PDF document is downloaded and analyzed live from sansad.in.
+            Lok Sabha, Rajya Sabha, or Both Houses, and click Start Research. Every document is
+            scored out of 100 across tables, prose statistics, multi-year series, geography,
+            category comparisons, financial info, and journalism potential.
           </p>
           <button
             type="button"
@@ -264,113 +278,119 @@ export function RankedLedger({
         </div>
       )}
 
-      {/* Ranked Table */}
+      {/* Exact 12-Column Ranked Results Table */}
       {records.length > 0 && (
         <div className="overflow-x-auto">
-          <table className="w-full text-left border-collapse">
+          <table className="w-full text-left border-collapse min-w-[1260px]">
             <thead>
-              <tr className="border-b border-[#CFC6B8] text-xs font-medium text-[#57534E]">
-                <th className="py-3 pr-3 w-12 font-normal">Rank</th>
-                <th className="py-3 px-3 font-normal">Question &amp; Lead</th>
-                <th className="py-3 px-3 w-28 font-normal">Category</th>
-                <th className="py-3 px-3 w-20 text-right font-normal">Tables</th>
-                <th className="py-3 px-3 w-24 text-right font-normal">Rows</th>
-                <th className="py-3 px-3 w-36 font-normal">Status</th>
-                <th className="py-3 pl-3 w-12 text-right font-normal">Save</th>
+              <tr className="border-b border-[#CFC6B8] text-[11px] font-semibold uppercase tracking-wide text-[#57534E] bg-[#F4F0E8]/60">
+                <th className="py-3 pl-2 pr-2 w-14">Rank</th>
+                <th className="py-3 px-2.5 w-28">Question Number</th>
+                <th className="py-3 px-2.5 w-44">Ministry</th>
+                <th className="py-3 px-2.5 min-w-[240px]">Subject</th>
+                <th className="py-3 px-2.5 w-28">Data Classification</th>
+                <th className="py-3 px-2 w-20 text-right">Tables Found</th>
+                <th className="py-3 px-2 w-20 text-right">Total Table Rows</th>
+                <th className="py-3 px-2 w-20 text-right">Total Table Cells</th>
+                <th className="py-3 px-2.5 w-24 text-right">Data Richness Score</th>
+                <th className="py-3 px-2.5 w-32">Data Period</th>
+                <th className="py-3 px-2.5 min-w-[220px]">Research Notes</th>
+                <th className="py-3 pl-2.5 pr-2 w-28 text-right">Document Link</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-[#E2DBD0]">
+            <tbody className="divide-y divide-[#E2DBD0] bg-white">
               {records.map((record, index) => {
                 const isSelected = selectedId === record.id;
                 const isBookmarked = bookmarkedIds.has(record.id);
                 const analysis = record.analysis;
-                const houseName = record.house === 'LS' ? 'Lok Sabha' : 'Rajya Sabha';
                 const houseColor = record.house === 'LS' ? 'text-[#8B2E1E]' : 'text-[#1B4332]';
+                const docUrl = getSafeHttpsUrl(record);
+                const score = analysis?.compositeScore ?? null;
+                const scoreColor =
+                  score === null
+                    ? 'text-[#78716C]'
+                    : score >= 65
+                      ? 'text-[#1B4332]'
+                      : score >= 40
+                        ? 'text-[#78350F]'
+                        : 'text-[#57534E]';
 
                 return (
                   <tr
                     key={record.id}
                     onClick={() => onSelectRecord(record)}
                     className={`group cursor-pointer transition-colors ${
-                      isSelected ? 'bg-[#F4F0E8]' : 'hover:bg-[#F4F0E8]/60'
+                      isSelected ? 'bg-[#F4F0E8]' : 'hover:bg-[#FBF9F5]'
                     }`}
                   >
-                    <td className="py-4 pr-3 align-top font-mono text-sm tabular-nums text-[#78716C]">
-                      {String(index + 1).padStart(2, '0')}
+                    {/* 1. Rank (+ quick bookmark toggle) */}
+                    <td className="py-3.5 pl-2 pr-2 align-top whitespace-nowrap">
+                      <div className="flex items-center gap-1.5">
+                        <span className="font-mono text-sm font-semibold tabular-nums text-[#1C1917]">
+                          {index + 1}
+                        </span>
+                        <button
+                          type="button"
+                          aria-label={isBookmarked ? 'Remove bookmark' : 'Bookmark story'}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onToggleBookmark(record);
+                          }}
+                          className={`p-0.5 transition-colors cursor-pointer ${
+                            isBookmarked
+                              ? 'text-[#8B2E1E]'
+                              : 'text-[#CFC6B8] hover:text-[#1C1917]'
+                          }`}
+                        >
+                          <Bookmark className={`w-3.5 h-3.5 ${isBookmarked ? 'fill-current' : ''}`} />
+                        </button>
+                      </div>
                     </td>
 
-                    <td className="py-4 px-3 align-top max-w-2xl">
-                      <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-[#57534E] mb-1">
-                        <span className={`font-medium ${houseColor}`}>{houseName}</span>
-                        <span aria-hidden="true">·</span>
-                        <span className="font-mono tabular-nums">Q. {record.questionNumber}</span>
-                        <span aria-hidden="true">·</span>
-                        <span>{formatQuestionType(record.questionType)}</span>
-                        <span aria-hidden="true">·</span>
-                        <span className="font-mono tabular-nums">{record.sittingDate}</span>
-                        <span aria-hidden="true">·</span>
-                        <span className="truncate max-w-[260px]">{record.ministry}</span>
+                    {/* 2. Question Number */}
+                    <td className="py-3.5 px-2.5 align-top text-xs whitespace-nowrap">
+                      <div className={`font-semibold ${houseColor}`}>
+                        {record.house} Q.{record.questionNumber}
                       </div>
-
-                      <div className="text-[15px] font-medium text-[#1C1917] leading-snug group-hover:text-[#8B2E1E] transition-colors">
-                        {analysis?.suggestedHeadline || record.subject}
+                      <div className="text-[11px] text-[#78716C]">
+                        {formatQuestionTypeShort(record.questionType)}
                       </div>
+                      <div className="text-[11px] font-mono tabular-nums text-[#78716C]">
+                        {record.sittingDate}
+                      </div>
+                    </td>
 
+                    {/* 3. Ministry */}
+                    <td className="py-3.5 px-2.5 align-top text-xs text-[#1C1917] leading-snug">
+                      {record.ministry}
+                    </td>
+
+                    {/* 4. Subject */}
+                    <td className="py-3.5 px-2.5 align-top">
+                      <div className="text-[13px] font-medium text-[#1C1917] leading-snug group-hover:text-[#8B2E1E] transition-colors">
+                        {record.subject}
+                      </div>
+                      {analysis && analysis.outsideTableNumericCount > 0 && analysis.tableCount === 0 && (
+                        <div className="mt-1 text-[11px] text-[#1B4332]">
+                          {analysis.outsideTableNumericCount} statistical figures in prose
+                        </div>
+                      )}
                       {record.status === 'failed' && record.errorMessage && (
-                        <div className="mt-1 text-xs text-[#8B2E1E] line-clamp-1">
-                          Reason: {record.errorMessage}
+                        <div className="mt-1 text-[11px] text-[#8B2E1E] line-clamp-2">
+                          {record.errorMessage}
                         </div>
                       )}
                     </td>
 
-                    <td className="py-4 px-3 align-top text-xs">
+                    {/* 5. Data Classification */}
+                    <td className="py-3.5 px-2.5 align-top text-xs whitespace-nowrap">
                       {analysis ? (
                         <span className={categoryColor(analysis.contentCategory)}>
                           {formatContentCategory(analysis.contentCategory)}
                         </span>
-                      ) : (
-                        <span className="text-[#78716C]">—</span>
-                      )}
-                    </td>
-
-                    <td className="py-4 px-3 align-top text-right font-mono text-sm tabular-nums text-[#1C1917]">
-                      {analysis ? (
-                        <span className={analysis.tableCount > 0 ? 'font-semibold text-[#78350F]' : 'text-[#78716C]'}>
-                          {analysis.tableCount}
-                        </span>
-                      ) : (
-                        <span className="text-[#78716C]">—</span>
-                      )}
-                    </td>
-
-                    <td className="py-4 px-3 align-top text-right font-mono text-sm tabular-nums text-[#1C1917]">
-                      {analysis ? analysis.totalTableRows.toLocaleString('en-IN') : '—'}
-                    </td>
-
-                    <td className="py-4 px-3 align-top text-xs">
-                      {record.status === 'analyzed' && (
-                        <span className="text-[#1B4332] font-medium">
-                          {analysis?.analysisSource === 'local_docx'
-                            ? 'Analysed (DOCX)'
-                            : analysis?.analysisSource === 'gemini_ai'
-                              ? 'AI Enhanced'
-                              : 'Analysed (PDF)'}
-                        </span>
-                      )}
-                      {record.status === 'fetching' && (
-                        <span className="text-[#78350F]">Downloading</span>
-                      )}
-                      {record.status === 'analyzing' && (
-                        <span className="text-[#78350F]">Reading</span>
-                      )}
-                      {record.status === 'indexed' && (
-                        <span className="text-[#78716C]">Queued</span>
-                      )}
-                      {record.status === 'failed' && (
+                      ) : record.status === 'failed' ? (
                         <div className="flex flex-col items-start gap-1">
-                          <span className="text-[#8B2E1E]">
-                            {record.failureCategory || 'Failed'}
-                          </span>
+                          <span className="text-[#8B2E1E] font-medium">Failed</span>
                           <button
                             type="button"
                             onClick={(e) => {
@@ -382,25 +402,82 @@ export function RankedLedger({
                             <RotateCcw className="w-2.5 h-2.5" /> Retry
                           </button>
                         </div>
+                      ) : record.status === 'fetching' ? (
+                        <span className="text-[#78350F]">Downloading</span>
+                      ) : record.status === 'analyzing' ? (
+                        <span className="text-[#78350F]">Reading</span>
+                      ) : (
+                        <span className="text-[#78716C]">Queued</span>
                       )}
                     </td>
 
-                    <td className="py-4 pl-3 align-top text-right">
-                      <button
-                        type="button"
-                        aria-label={isBookmarked ? 'Remove bookmark' : 'Bookmark story'}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          onToggleBookmark(record);
-                        }}
-                        className={`p-1.5 transition-colors cursor-pointer ${
-                          isBookmarked
-                            ? 'text-[#8B2E1E]'
-                            : 'text-[#A8A29E] hover:text-[#1C1917]'
-                        }`}
-                      >
-                        <Bookmark className={`w-4 h-4 ${isBookmarked ? 'fill-current' : ''}`} />
-                      </button>
+                    {/* 6. Tables Found */}
+                    <td className="py-3.5 px-2 align-top text-right font-mono text-sm tabular-nums">
+                      {analysis ? (
+                        <span
+                          className={
+                            analysis.tableCount > 0 ? 'font-semibold text-[#78350F]' : 'text-[#78716C]'
+                          }
+                        >
+                          {analysis.tableCount}
+                        </span>
+                      ) : (
+                        <span className="text-[#A8A29E]">—</span>
+                      )}
+                    </td>
+
+                    {/* 7. Total Table Rows */}
+                    <td className="py-3.5 px-2 align-top text-right font-mono text-sm tabular-nums text-[#1C1917]">
+                      {analysis ? analysis.totalTableRows.toLocaleString('en-IN') : '—'}
+                    </td>
+
+                    {/* 8. Total Table Cells */}
+                    <td className="py-3.5 px-2 align-top text-right font-mono text-sm tabular-nums text-[#57534E]">
+                      {analysis ? analysis.totalTableCells.toLocaleString('en-IN') : '—'}
+                    </td>
+
+                    {/* 9. Data Richness Score */}
+                    <td className="py-3.5 px-2.5 align-top text-right whitespace-nowrap">
+                      {score !== null ? (
+                        <div className="inline-flex flex-col items-end">
+                          <span className={`font-mono text-base font-bold tabular-nums ${scoreColor}`}>
+                            {score.toFixed(1)}
+                          </span>
+                          <span className="text-[10px] font-mono text-[#78716C]">/ 100</span>
+                        </div>
+                      ) : (
+                        <span className="text-[#A8A29E] font-mono">—</span>
+                      )}
+                    </td>
+
+                    {/* 10. Data Period */}
+                    <td className="py-3.5 px-2.5 align-top text-xs font-mono text-[#1C1917] leading-snug">
+                      {analysis ? analysis.dataPeriod || 'Not specified' : '—'}
+                    </td>
+
+                    {/* 11. Research Notes */}
+                    <td className="py-3.5 px-2.5 align-top text-xs text-[#57534E] leading-snug">
+                      {analysis
+                        ? analysis.researchNotes || analysis.newsroomSummary.slice(0, 120)
+                        : record.failureCategory || '—'}
+                    </td>
+
+                    {/* 12. Document Link */}
+                    <td className="py-3.5 pl-2.5 pr-2 align-top text-right whitespace-nowrap">
+                      {docUrl ? (
+                        <a
+                          href={docUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          onClick={(e) => e.stopPropagation()}
+                          className="inline-flex items-center gap-1 text-xs font-medium text-[#8B2E1E] hover:underline"
+                        >
+                          {record.pdfUrl ? 'Open PDF' : record.docUrl ? 'Open DOCX' : 'Portal'}{' '}
+                          <ExternalLink className="w-3 h-3" />
+                        </a>
+                      ) : (
+                        <span className="text-xs text-[#A8A29E]">—</span>
+                      )}
                     </td>
                   </tr>
                 );
@@ -409,13 +486,10 @@ export function RankedLedger({
           </table>
           <div className="pt-3 text-[11px] text-[#78716C] flex flex-wrap items-center justify-between gap-2">
             <span>
-              Showing {records.length} of {allRecordsCount} collected questions · Click any row to
-              inspect extracted tables and enhance with an AI brief.
+              Showing {records.length} of {allRecordsCount} collected questions · Strictly ranked in
+              descending order of Data Richness Score (Rank 1 = highest).
             </span>
-            <span>
-              Downloaded sheets omit Composite Score, Table Score, Numeric Score, Numeric Figures,
-              Percentages, and Currency Mentions.
-            </span>
+            <span>Click any row to inspect all 7 score criteria, extracted tables, and notes.</span>
           </div>
         </div>
       )}

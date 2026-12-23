@@ -13,6 +13,9 @@ export interface SessionInfo {
   sessionNumber: number;
   sessionLabel: string;
   sessionPeriod?: string;
+  firstSittingDate?: string;
+  lastSittingDate?: string;
+  isOngoing?: boolean;
   year: number;
   sittingDates: string[];
   sourceUrl: string;
@@ -52,7 +55,15 @@ export interface KeyFigure {
 }
 
 export interface ScoreBreakdownItem {
-  category: 'tables' | 'numbers';
+  category:
+    | 'stats'
+    | 'tables'
+    | 'years'
+    | 'geography'
+    | 'categories'
+    | 'financial'
+    | 'journalism'
+    | 'numbers';
   label: string;
   count: number;
   points: number;
@@ -63,17 +74,25 @@ export interface ScoreBreakdownItem {
 export interface DataRichnessAnalysis {
   contentCategory: ContentCategory;
   analysisSource: AnalysisSource;
+  scoringVersion?: number;
   numericTokenCount: number;
+  outsideTableNumericCount: number;
   percentageCount: number;
   currencyCount: number;
   yearMentionCount: number;
+  stateOrDistrictCount: number;
+  categoryComparisonCount: number;
+  growthDeclineCount: number;
   tableCount: number;
   totalTableRows: number;
   totalTableCells: number;
   maxTableColumns: number;
   hasMultiYearOrRegionalBreakdown: boolean;
+  dataPeriod: string;
+  researchNotes: string;
   numericDensityScore: number;
   tableRichnessScore: number;
+  journalismPotentialScore: number;
   compositeScore: number;
   scoreBreakdown: ScoreBreakdownItem[];
   extractedTables: ExtractedTable[];
@@ -93,6 +112,7 @@ export interface QuestionRecord {
   house: ParliamentHouse;
   termNumber?: number;
   sessionNumber: number;
+  sessionYear?: number;
   sessionLabel: string;
   questionNumber: string;
   questionType: QuestionType;

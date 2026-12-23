@@ -160,7 +160,109 @@ async function fetchJsonWithRetry(url: string, timeoutMs = 25000, retries = 2): 
   throw lastError instanceof Error ? lastError : new Error('Failed to reach official Parliament portal');
 }
 
-export async function discoverSessions(): Promise<SessionsDiscoveryResponse> {
+function dotToSortableKey(dot: string): string {
+  const parts = normalizeDateToken(dot).split('.');
+  if (parts.length === 3 && parts[2].length === 4) {
+    return `${parts[2]}${parts[1].padStart(2, '0')}${parts[0].padStart(2, '0')}`;
+  }
+  return '';
+}
+
+function dotToSlashDate(dot: string): string {
+  return normalizeDateToken(dot).replace(/\./g, '/');
+}
+
+function getTodayIstKey(): string {
+  // en-CA yields YYYY-MM-DD in Asia/Kolkata reliably across server timezones
+  const formatted = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Kolkata',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(new Date());
+  return formatted.replace(/-/g, '');
+}
+
+function computeSessionDateMeta(
+  rawSittingDates: string[],
+  sessionPeriod?: string,
+): {
+  sortedDescDates: string[];
+  firstSittingDate?: string;
+  lastSittingDate?: string;
+  isOngoing: boolean;
+  year: number;
+} {
+  const uniqueMap = new Map<string, string>();
+  for (const raw of rawSittingDates) {
+    const normalized = normalizeDateToken(raw);
+    const key = dotToSortableKey(normalized);
+    if (key.length === 8) {
+      uniqueMap.set(key, normalized);
+    }
+  }
+
+  const keysAsc = Array.from(uniqueMap.keys()).sort();
+  const sortedDescDates = keysAsc
+    .slice()
+    .reverse()
+    .map((k) => uniqueMap.get(k) as string);
+
+  let firstKey = keysAsc[0] || '';
+  let lastKey = keysAsc[keysAsc.length - 1] || '';
+  let firstSittingDate = firstKey ? dotToSlashDate(uniqueMap.get(firstKey) as string) : undefined;
+  let lastSittingDate = lastKey ? dotToSlashDate(uniqueMap.get(lastKey) as string) : undefined;
+
+  // Fallback ONLY to official sessionPeriod string if portal returned no individual sittingDates
+  if ((!firstSittingDate || !lastSittingDate) && sessionPeriod) {
+    const periodTokens = sessionPeriod.match(/\b\d{1,2}[./-]\d{1,2}[./-]\d{4}\b/g) || [];
+    const periodMap = new Map<string, string>();
+    for (const tok of periodTokens) {
+      const norm = normalizeDateToken(tok);
+      const k = dotToSortableKey(norm);
+      if (k.length === 8) periodMap.set(k, norm);
+    }
+    const pKeys = Array.from(periodMap.keys()).sort();
+    if (pKeys.length > 0) {
+      firstKey = pKeys[0];
+      lastKey = pKeys[pKeys.length - 1];
+      firstSittingDate = dotToSlashDate(periodMap.get(firstKey) as string);
+      lastSittingDate = dotToSlashDate(periodMap.get(lastKey) as string);
+    }
+  }
+
+  const todayIst = getTodayIstKey();
+  const isOngoing = Boolean(
+    firstKey &&
+      lastKey &&
+      firstKey <= todayIst &&
+      todayIst <= lastKey,
+  );
+
+  const year =
+    lastSittingDate
+      ? extractYearFromDate(lastSittingDate)
+      : firstSittingDate
+        ? extractYearFromDate(firstSittingDate)
+        : 0;
+
+  return {
+    sortedDescDates,
+    firstSittingDate,
+    lastSittingDate,
+    isOngoing,
+    year,
+  };
+}
+
+let cachedSessions: { data: SessionsDiscoveryResponse; expiresAt: number } | null = null;
+const SESSIONS_CACHE_TTL_MS = 10 * 60 * 1000;
+
+export async function discoverSessions(forceRefresh = false): Promise<SessionsDiscoveryResponse> {
+  if (!forceRefresh && cachedSessions && Date.now() < cachedSessions.expiresAt) {
+    return cachedSessions.data;
+  }
+
   const warnings: string[] = [];
 
   // 1. Lok Sabha sessions
@@ -184,18 +286,22 @@ export async function discoverSessions(): Promise<SessionsDiscoveryResponse> {
             const periods = Array.isArray(s?.sessionPeriod)
               ? s.sessionPeriod.map((p) => cleanText(p)).filter(Boolean)
               : [];
-            const dates = Array.isArray(s?.dates)
-              ? s.dates.map((d) => normalizeDateToken(String(d))).filter(Boolean)
+            const sessionPeriod = periods.join(', ') || undefined;
+            const rawDates = Array.isArray(s?.dates)
+              ? s.dates.map((d) => String(d)).filter(Boolean)
               : [];
-            const year = extractYearFromDate(dates[dates.length - 1] || periods[periods.length - 1]);
+            const meta = computeSessionDateMeta(rawDates, sessionPeriod);
             const info: SessionInfo = {
               house: 'LS',
               termNumber: termNum,
               sessionNumber,
               sessionLabel: `${termNum}th Lok Sabha · Session ${sessionNumber}`,
-              sessionPeriod: periods.join(', ') || undefined,
-              year,
-              sittingDates: dates.slice().reverse(),
+              sessionPeriod,
+              firstSittingDate: meta.firstSittingDate,
+              lastSittingDate: meta.lastSittingDate,
+              isOngoing: meta.isOngoing,
+              year: meta.year,
+              sittingDates: meta.sortedDescDates,
               sourceUrl: 'https://sansad.in/ls/questions/questions-and-answers',
             };
             return info;
@@ -229,15 +335,14 @@ export async function discoverSessions(): Promise<SessionsDiscoveryResponse> {
           .map((item: Record<string, unknown>) => Number(item?.session))
           .filter((n) => Number.isFinite(n) && n > 0)
           .sort((a, b) => b - a)
-          .slice(0, 40)
+          .slice(0, 30)
       : [];
 
-    // Fetch exact sitting dates for the latest 12 Rajya Sabha sessions so date-picker discovery covers recent years cleanly
+    // Fetch exact official sitting dates for recent 30 Rajya Sabha sessions in parallel batches
     const datesMap = new Map<number, string[]>();
-    const recentBatch = sessionNums.slice(0, 12);
-    for (let i = 0; i < recentBatch.length; i += 4) {
+    for (let i = 0; i < sessionNums.length; i += 6) {
       await Promise.all(
-        recentBatch.slice(i, i + 4).map(async (sessionNo) => {
+        sessionNums.slice(i, i + 6).map(async (sessionNo) => {
           try {
             const dRaw = await fetchJsonWithRetry(
               `https://sansad.in/api_rs/business/sessionDates?session=${encodeURIComponent(String(sessionNo))}`,
@@ -245,35 +350,34 @@ export async function discoverSessions(): Promise<SessionsDiscoveryResponse> {
               1,
             );
             if (Array.isArray(dRaw) && dRaw[0] && Array.isArray(dRaw[0].sittingDates)) {
-              const dates = dRaw[0].sittingDates
-                .map((d: unknown) => normalizeDateToken(String(d)))
-                .filter(Boolean)
-                .reverse();
+              const dates = dRaw[0].sittingDates.map((d: unknown) => String(d)).filter(Boolean);
               datesMap.set(sessionNo, dates);
             }
           } catch {
-            // Dates optional for older sessions
+            // Leave empty rather than inventing dates
           }
         }),
       );
     }
 
     for (const sessionNumber of sessionNums) {
-      const sittingDates = datesMap.get(sessionNumber) || [];
-      const year =
-        sittingDates.length > 0
-          ? extractYearFromDate(sittingDates[0])
-          : new Date().getFullYear();
+      const rawDates = datesMap.get(sessionNumber) || [];
+      const meta = computeSessionDateMeta(rawDates);
       rsSessions.push({
         house: 'RS',
         sessionNumber,
         sessionLabel: `Rajya Sabha · Session ${sessionNumber}`,
         sessionPeriod:
-          sittingDates.length >= 2
-            ? `${sittingDates[sittingDates.length - 1].replace(/\./g, '/')} to ${sittingDates[0].replace(/\./g, '/')}`
+          meta.firstSittingDate && meta.lastSittingDate
+            ? meta.firstSittingDate === meta.lastSittingDate
+              ? meta.firstSittingDate
+              : `${meta.firstSittingDate} to ${meta.lastSittingDate}`
             : undefined,
-        year,
-        sittingDates,
+        firstSittingDate: meta.firstSittingDate,
+        lastSittingDate: meta.lastSittingDate,
+        isOngoing: meta.isOngoing,
+        year: meta.year,
+        sittingDates: meta.sortedDescDates,
         sourceUrl: 'https://sansad.in/rs/questions/questions-and-answers',
       });
     }
@@ -285,7 +389,7 @@ export async function discoverSessions(): Promise<SessionsDiscoveryResponse> {
     warnings.push(`Rajya Sabha session auto-detection failed: ${err instanceof Error ? err.message : String(err)}`);
   }
 
-  return {
+  const response: SessionsDiscoveryResponse = {
     lokSabha: {
       latestTerm: lsLatestTerm,
       latestSession: lsLatestSession,
@@ -298,6 +402,11 @@ export async function discoverSessions(): Promise<SessionsDiscoveryResponse> {
     detectedAt: new Date().toISOString(),
     warnings,
   };
+
+  if (warnings.length === 0) {
+    cachedSessions = { data: response, expiresAt: Date.now() + SESSIONS_CACHE_TTL_MS };
+  }
+  return response;
 }
 
 /**

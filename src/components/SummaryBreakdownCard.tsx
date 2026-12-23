@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Check, ChevronDown, ChevronUp, Copy, Download, RotateCcw } from 'lucide-react';
+import { Check, ChevronDown, ChevronUp, Copy, Download, FileSpreadsheet, RotateCcw } from 'lucide-react';
 import type { ContentCategory, QuestionRecord } from '../types/parliament.ts';
 
 export type CategoryFilter = 'ALL' | ContentCategory | 'FAILED';
@@ -10,6 +10,7 @@ interface SummaryBreakdownCardProps {
   records: QuestionRecord[];
   activeCategoryFilter: CategoryFilter;
   onSelectCategoryFilter: (filter: CategoryFilter) => void;
+  onExportExcel: () => void;
   onExportSheetsCsv: () => void;
   onCopySheetsTsv: () => Promise<boolean>;
   onRetryFailed: () => void;
@@ -22,6 +23,7 @@ export function SummaryBreakdownCard({
   records,
   activeCategoryFilter,
   onSelectCategoryFilter,
+  onExportExcel,
   onExportSheetsCsv,
   onCopySheetsTsv,
   onRetryFailed,
@@ -110,6 +112,13 @@ export function SummaryBreakdownCard({
                   <Copy className="w-3.5 h-3.5" /> Copy for Google Sheets
                 </>
               )}
+            </button>
+            <button
+              type="button"
+              onClick={onExportExcel}
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium bg-white border border-[#CFC6B8] text-[#1C1917] hover:border-[#1B4332] hover:text-[#1B4332] transition-colors whitespace-nowrap cursor-pointer"
+            >
+              <FileSpreadsheet className="w-3.5 h-3.5" /> Download Excel (.xlsx)
             </button>
             <button
               type="button"
