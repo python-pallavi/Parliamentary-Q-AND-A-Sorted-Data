@@ -258,6 +258,112 @@ function computeSessionDateMeta(
 let cachedSessions: { data: SessionsDiscoveryResponse; expiresAt: number } | null = null;
 const SESSIONS_CACHE_TTL_MS = 10 * 60 * 1000;
 
+interface QaVerificationResult {
+  total: number;
+  oldestDot?: string;
+  newestDot?: string;
+  exactDescDates?: string[];
+}
+
+async function verifyLokSabhaSessionQa(
+  termNumber: number,
+  sessionNumber: number,
+): Promise<QaVerificationResult | null> {
+  try {
+    const base =
+      `https://sansad.in/api_ls/question/qetFilteredQuestionsAns` +
+      `?loksabhaNo=${encodeURIComponent(String(termNumber))}` +
+      `&sessionNumber=${encodeURIComponent(String(sessionNumber))}&locale=en`;
+
+    // Fast pageSize=1 probe gives exact totalRecordSize and newest published Q&A date
+    const p1Raw = await fetchJsonWithRetry(`${base}&pageNo=1&pageSize=1`, 15000, 1);
+    const blk1 = Array.isArray(p1Raw) ? p1Raw[0] : null;
+    const total = Number(blk1?.totalRecordSize) || 0;
+    if (total <= 0) {
+      return { total: 0 };
+    }
+
+    const firstDateRaw = cleanText(blk1?.listOfQuestions?.[0]?.date);
+    let newestDot = firstDateRaw ? normalizeDateToken(firstDateRaw) : undefined;
+    let oldestDot = newestDot;
+
+    if (total > 1) {
+      const pLastRaw = await fetchJsonWithRetry(`${base}&pageNo=${total}&pageSize=1`, 15000, 1);
+      const lastDateRaw = cleanText(
+        Array.isArray(pLastRaw) ? pLastRaw[0]?.listOfQuestions?.[0]?.date : '',
+      );
+      if (lastDateRaw) oldestDot = normalizeDateToken(lastDateRaw);
+    }
+
+    // For smaller/ongoing sessions (<= 1000 Q&As), scan exact unique Q&A dates directly
+    let exactDescDates: string[] | undefined;
+    if (total <= 1000) {
+      const pages = Math.max(1, Math.ceil(total / 100));
+      const dateMap = new Map<string, string>();
+      const pageBlocks = await Promise.all(
+        Array.from({ length: pages }, (_v, idx) =>
+          fetchJsonWithRetry(`${base}&pageNo=${idx + 1}&pageSize=100`, 18000, 1).catch(() => null),
+        ),
+      );
+      for (const blk of pageBlocks) {
+        const list = Array.isArray(blk) ? blk[0]?.listOfQuestions : null;
+        if (!Array.isArray(list)) continue;
+        for (const item of list) {
+          const d = normalizeDateToken(cleanText(item?.date));
+          const k = dotToSortableKey(d);
+          if (k.length === 8) dateMap.set(k, d);
+        }
+      }
+      if (dateMap.size > 0) {
+        const keysAsc = Array.from(dateMap.keys()).sort();
+        oldestDot = dateMap.get(keysAsc[0]);
+        newestDot = dateMap.get(keysAsc[keysAsc.length - 1]);
+        exactDescDates = keysAsc
+          .slice()
+          .reverse()
+          .map((k) => dateMap.get(k) as string);
+      }
+    }
+
+    return { total, oldestDot, newestDot, exactDescDates };
+  } catch {
+    return null;
+  }
+}
+
+async function verifyRajyaSabhaSessionQa(
+  sessionNumber: number,
+): Promise<QaVerificationResult | null> {
+  try {
+    const whereClause = `ses_no=${sessionNumber}`;
+    const url = `https://rsdoc.nic.in/Question/Search_Questions?whereclause=${encodeURIComponent(whereClause)}`;
+    const raw = await fetchJsonWithRetry(url, 22000, 1);
+    if (!Array.isArray(raw)) return null;
+    if (raw.length === 0) return { total: 0 };
+
+    const dateMap = new Map<string, string>();
+    for (const item of raw) {
+      const d = normalizeDateToken(cleanText(item?.ans_date));
+      const k = dotToSortableKey(d);
+      if (k.length === 8) dateMap.set(k, d);
+    }
+    const keysAsc = Array.from(dateMap.keys()).sort();
+    const exactDescDates = keysAsc
+      .slice()
+      .reverse()
+      .map((k) => dateMap.get(k) as string);
+
+    return {
+      total: raw.length,
+      oldestDot: keysAsc.length > 0 ? dateMap.get(keysAsc[0]) : undefined,
+      newestDot: keysAsc.length > 0 ? dateMap.get(keysAsc[keysAsc.length - 1]) : undefined,
+      exactDescDates,
+    };
+  } catch {
+    return null;
+  }
+}
+
 export async function discoverSessions(forceRefresh = false): Promise<SessionsDiscoveryResponse> {
   if (!forceRefresh && cachedSessions && Date.now() < cachedSessions.expiresAt) {
     return cachedSessions.data;
@@ -265,140 +371,262 @@ export async function discoverSessions(forceRefresh = false): Promise<SessionsDi
 
   const warnings: string[] = [];
 
-  // 1. Lok Sabha sessions
-  const lsTerms: Array<{ termNumber: number; sessions: SessionInfo[] }> = [];
-  let lsLatestTerm = 18;
-  let lsLatestSession: SessionInfo | null = null;
+  // Run Lok Sabha and Rajya Sabha official discoveries in parallel
+  const lsTask = (async () => {
+    const lsTerms: Array<{ termNumber: number; sessions: SessionInfo[] }> = [];
+    let lsLatestTerm = 18;
+    let lsLatestSession: SessionInfo | null = null;
 
-  try {
-    const raw = await fetchJsonWithRetry(
-      'https://sansad.in/api_ls/business/AllLoksabhaAndSessionDates',
-      20000,
-    );
-    if (Array.isArray(raw)) {
-      for (const termEntry of raw) {
-        const termNum = Number(termEntry?.loksabha);
-        if (!Number.isFinite(termNum) || !Array.isArray(termEntry?.sessions)) continue;
-        const sessions: SessionInfo[] = termEntry.sessions
-          .map((s: Record<string, unknown>) => {
-            const sessionNumber = Number(s?.sessionNo);
-            if (!Number.isFinite(sessionNumber)) return null;
-            const periods = Array.isArray(s?.sessionPeriod)
-              ? s.sessionPeriod.map((p) => cleanText(p)).filter(Boolean)
-              : [];
-            const sessionPeriod = periods.join(', ') || undefined;
-            const rawDates = Array.isArray(s?.dates)
-              ? s.dates.map((d) => String(d)).filter(Boolean)
-              : [];
-            const meta = computeSessionDateMeta(rawDates, sessionPeriod);
-            const info: SessionInfo = {
-              house: 'LS',
-              termNumber: termNum,
-              sessionNumber,
-              sessionLabel: `${termNum}th Lok Sabha · Session ${sessionNumber}`,
-              sessionPeriod,
-              firstSittingDate: meta.firstSittingDate,
-              lastSittingDate: meta.lastSittingDate,
-              isOngoing: meta.isOngoing,
-              year: meta.year,
-              sittingDates: meta.sortedDescDates,
-              sourceUrl: 'https://sansad.in/ls/questions/questions-and-answers',
-            };
-            return info;
-          })
-          .filter((x: SessionInfo | null): x is SessionInfo => x !== null)
-          .sort((a: SessionInfo, b: SessionInfo) => b.sessionNumber - a.sessionNumber);
-
-        lsTerms.push({ termNumber: termNum, sessions });
-      }
-      lsTerms.sort((a, b) => b.termNumber - a.termNumber);
-      if (lsTerms.length > 0) {
-        lsLatestTerm = lsTerms[0].termNumber;
-        lsLatestSession = lsTerms[0].sessions[0] || null;
-      }
-    }
-  } catch (err) {
-    warnings.push(`Lok Sabha session auto-detection failed: ${err instanceof Error ? err.message : String(err)}`);
-  }
-
-  // 2. Rajya Sabha sessions
-  const rsSessions: SessionInfo[] = [];
-  let rsLatestSession: SessionInfo | null = null;
-
-  try {
-    const rawList = await fetchJsonWithRetry(
-      'https://sansad.in/api_rs/business/getSessionsList?docType=SQ',
-      20000,
-    );
-    const sessionNums: number[] = Array.isArray(rawList)
-      ? rawList
-          .map((item: Record<string, unknown>) => Number(item?.session))
-          .filter((n) => Number.isFinite(n) && n > 0)
-          .sort((a, b) => b - a)
-          .slice(0, 30)
-      : [];
-
-    // Fetch exact official sitting dates for recent 30 Rajya Sabha sessions in parallel batches
-    const datesMap = new Map<number, string[]>();
-    for (let i = 0; i < sessionNums.length; i += 6) {
-      await Promise.all(
-        sessionNums.slice(i, i + 6).map(async (sessionNo) => {
-          try {
-            const dRaw = await fetchJsonWithRetry(
-              `https://sansad.in/api_rs/business/sessionDates?session=${encodeURIComponent(String(sessionNo))}`,
-              12000,
-              1,
-            );
-            if (Array.isArray(dRaw) && dRaw[0] && Array.isArray(dRaw[0].sittingDates)) {
-              const dates = dRaw[0].sittingDates.map((d: unknown) => String(d)).filter(Boolean);
-              datesMap.set(sessionNo, dates);
-            }
-          } catch {
-            // Leave empty rather than inventing dates
-          }
-        }),
+    try {
+      const raw = await fetchJsonWithRetry(
+        'https://sansad.in/api_ls/business/AllLoksabhaAndSessionDates',
+        20000,
       );
+      if (Array.isArray(raw)) {
+        for (const termEntry of raw) {
+          const termNum = Number(termEntry?.loksabha);
+          if (!Number.isFinite(termNum) || !Array.isArray(termEntry?.sessions)) continue;
+          const sessions: SessionInfo[] = termEntry.sessions
+            .map((s: Record<string, unknown>) => {
+              const sessionNumber = Number(s?.sessionNo);
+              if (!Number.isFinite(sessionNumber)) return null;
+              const periods = Array.isArray(s?.sessionPeriod)
+                ? s.sessionPeriod.map((p) => cleanText(p)).filter(Boolean)
+                : [];
+              const sessionPeriod = periods.join(', ') || undefined;
+              const rawDates = Array.isArray(s?.dates)
+                ? s.dates.map((d) => String(d)).filter(Boolean)
+                : [];
+              const meta = computeSessionDateMeta(rawDates, sessionPeriod);
+              const info: SessionInfo = {
+                house: 'LS',
+                termNumber: termNum,
+                sessionNumber,
+                sessionLabel: `${termNum}th Lok Sabha · Session ${sessionNumber}`,
+                sessionPeriod,
+                firstSittingDate: meta.firstSittingDate,
+                lastSittingDate: meta.lastSittingDate,
+                isOngoing: meta.isOngoing,
+                qaVerified: false,
+                year: meta.year,
+                sittingDates: meta.sortedDescDates,
+                sourceUrl: 'https://sansad.in/ls/questions/questions-and-answers',
+              };
+              return info;
+            })
+            .filter((x: SessionInfo | null): x is SessionInfo => x !== null)
+            .sort((a: SessionInfo, b: SessionInfo) => b.sessionNumber - a.sessionNumber);
+
+          lsTerms.push({ termNumber: termNum, sessions });
+        }
+
+        lsTerms.sort((a, b) => b.termNumber - a.termNumber);
+
+        // Verify actual published Q&A totals and date bounds for the latest 2 Lok Sabha terms (e.g. 18th & 17th)
+        for (const term of lsTerms.slice(0, 2)) {
+          const verifiedSessions: SessionInfo[] = [];
+          for (let i = 0; i < term.sessions.length; i += 5) {
+            const batch = term.sessions.slice(i, i + 5);
+            const results = await Promise.all(
+              batch.map((s) => verifyLokSabhaSessionQa(term.termNumber, s.sessionNumber)),
+            );
+            for (let j = 0; j < batch.length; j++) {
+              const s = batch[j];
+              const qa = results[j];
+              if (!qa) {
+                // Keep business calendar metadata if Q&A check transiently timed out
+                verifiedSessions.push(s);
+                continue;
+              }
+              if (qa.total <= 0) {
+                // Exclude sessions with ZERO published Q&As (e.g., 18th LS Session 1, 17th LS Session 13)
+                continue;
+              }
+
+              const oldestKey = qa.oldestDot ? dotToSortableKey(qa.oldestDot) : '';
+              const newestKey = qa.newestDot ? dotToSortableKey(qa.newestDot) : '';
+              let filteredDates = s.sittingDates;
+              if (qa.exactDescDates && qa.exactDescDates.length > 0) {
+                filteredDates = qa.exactDescDates;
+              } else if (oldestKey && newestKey) {
+                const inside = new Map<string, string>();
+                for (const d of s.sittingDates) {
+                  const k = dotToSortableKey(d);
+                  if (k >= oldestKey && k <= newestKey) inside.set(k, d);
+                }
+                if (qa.oldestDot) inside.set(oldestKey, qa.oldestDot);
+                if (qa.newestDot) inside.set(newestKey, qa.newestDot);
+                filteredDates = Array.from(inside.keys())
+                  .sort()
+                  .reverse()
+                  .map((k) => inside.get(k) as string);
+              }
+
+              const firstSittingDate = qa.oldestDot ? dotToSlashDate(qa.oldestDot) : s.firstSittingDate;
+              const lastSittingDate = qa.newestDot ? dotToSlashDate(qa.newestDot) : s.lastSittingDate;
+              const year = lastSittingDate ? extractYearFromDate(lastSittingDate) : s.year;
+
+              verifiedSessions.push({
+                ...s,
+                firstSittingDate,
+                lastSittingDate,
+                sessionPeriod:
+                  firstSittingDate && lastSittingDate
+                    ? firstSittingDate === lastSittingDate
+                      ? firstSittingDate
+                      : `${firstSittingDate} to ${lastSittingDate}`
+                    : s.sessionPeriod,
+                year,
+                questionCount: qa.total,
+                qaVerified: true,
+                sittingDates: filteredDates,
+              });
+            }
+          }
+          term.sessions = verifiedSessions.sort((a, b) => b.sessionNumber - a.sessionNumber);
+        }
+
+        if (lsTerms.length > 0) {
+          lsLatestTerm = lsTerms[0].termNumber;
+          lsLatestSession = lsTerms[0].sessions[0] || null;
+        }
+      }
+    } catch (err) {
+      warnings.push(`Lok Sabha session auto-detection failed: ${err instanceof Error ? err.message : String(err)}`);
     }
 
-    for (const sessionNumber of sessionNums) {
-      const rawDates = datesMap.get(sessionNumber) || [];
-      const meta = computeSessionDateMeta(rawDates);
-      rsSessions.push({
-        house: 'RS',
-        sessionNumber,
-        sessionLabel: `Rajya Sabha · Session ${sessionNumber}`,
-        sessionPeriod:
-          meta.firstSittingDate && meta.lastSittingDate
-            ? meta.firstSittingDate === meta.lastSittingDate
-              ? meta.firstSittingDate
-              : `${meta.firstSittingDate} to ${meta.lastSittingDate}`
-            : undefined,
-        firstSittingDate: meta.firstSittingDate,
-        lastSittingDate: meta.lastSittingDate,
-        isOngoing: meta.isOngoing,
-        year: meta.year,
-        sittingDates: meta.sortedDescDates,
-        sourceUrl: 'https://sansad.in/rs/questions/questions-and-answers',
-      });
+    return { latestTerm: lsLatestTerm, latestSession: lsLatestSession, terms: lsTerms.slice(0, 6) };
+  })();
+
+  const rsTask = (async () => {
+    const rsSessions: SessionInfo[] = [];
+    let rsLatestSession: SessionInfo | null = null;
+
+    try {
+      const rawList = await fetchJsonWithRetry(
+        'https://sansad.in/api_rs/business/getSessionsList?docType=SQ',
+        20000,
+      );
+      const sessionNums: number[] = Array.isArray(rawList)
+        ? rawList
+            .map((item: Record<string, unknown>) => Number(item?.session))
+            .filter((n) => Number.isFinite(n) && n > 0)
+            .sort((a, b) => b - a)
+            .slice(0, 30)
+        : [];
+
+      // Fetch business sitting dates (for ongoing check + historical fallback) and exact Q&A dates for top 8 sessions in parallel
+      const datesMap = new Map<number, string[]>();
+      const qaMap = new Map<number, QaVerificationResult>();
+      const verifyTargets = sessionNums.slice(0, 8);
+
+      const bizPromise = (async () => {
+        for (let i = 0; i < sessionNums.length; i += 6) {
+          await Promise.all(
+            sessionNums.slice(i, i + 6).map(async (sessionNo) => {
+              try {
+                const dRaw = await fetchJsonWithRetry(
+                  `https://sansad.in/api_rs/business/sessionDates?session=${encodeURIComponent(String(sessionNo))}`,
+                  12000,
+                  1,
+                );
+                if (Array.isArray(dRaw) && dRaw[0] && Array.isArray(dRaw[0].sittingDates)) {
+                  datesMap.set(
+                    sessionNo,
+                    dRaw[0].sittingDates.map((d: unknown) => String(d)).filter(Boolean),
+                  );
+                }
+              } catch {
+                // Leave empty rather than inventing dates
+              }
+            }),
+          );
+        }
+      })();
+
+      const qaPromise = (async () => {
+        for (let i = 0; i < verifyTargets.length; i += 4) {
+          await Promise.all(
+            verifyTargets.slice(i, i + 4).map(async (sessionNo) => {
+              const res = await verifyRajyaSabhaSessionQa(sessionNo);
+              if (res) qaMap.set(sessionNo, res);
+            }),
+          );
+        }
+      })();
+
+      await Promise.all([bizPromise, qaPromise]);
+
+      for (const sessionNumber of sessionNums) {
+        const bizMeta = computeSessionDateMeta(datesMap.get(sessionNumber) || []);
+        const qa = qaMap.get(sessionNumber);
+
+        if (qa && qa.total <= 0) {
+          // Exclude any session with ZERO actual Q&A records
+          continue;
+        }
+
+        if (qa && qa.exactDescDates && qa.exactDescDates.length > 0) {
+          const firstSittingDate = qa.oldestDot ? dotToSlashDate(qa.oldestDot) : bizMeta.firstSittingDate;
+          const lastSittingDate = qa.newestDot ? dotToSlashDate(qa.newestDot) : bizMeta.lastSittingDate;
+          const year = lastSittingDate ? extractYearFromDate(lastSittingDate) : bizMeta.year;
+          rsSessions.push({
+            house: 'RS',
+            sessionNumber,
+            sessionLabel: `Rajya Sabha · Session ${sessionNumber}`,
+            sessionPeriod:
+              firstSittingDate && lastSittingDate
+                ? firstSittingDate === lastSittingDate
+                  ? firstSittingDate
+                  : `${firstSittingDate} to ${lastSittingDate}`
+                : undefined,
+            firstSittingDate,
+            lastSittingDate,
+            // Ongoing status strictly comes from official sitting calendar vs today (IST)
+            isOngoing: bizMeta.isOngoing,
+            questionCount: qa.total,
+            qaVerified: true,
+            year,
+            sittingDates: qa.exactDescDates,
+            sourceUrl: 'https://sansad.in/rs/questions/questions-and-answers',
+          });
+        } else {
+          rsSessions.push({
+            house: 'RS',
+            sessionNumber,
+            sessionLabel: `Rajya Sabha · Session ${sessionNumber}`,
+            sessionPeriod:
+              bizMeta.firstSittingDate && bizMeta.lastSittingDate
+                ? bizMeta.firstSittingDate === bizMeta.lastSittingDate
+                  ? bizMeta.firstSittingDate
+                  : `${bizMeta.firstSittingDate} to ${bizMeta.lastSittingDate}`
+                : undefined,
+            firstSittingDate: bizMeta.firstSittingDate,
+            lastSittingDate: bizMeta.lastSittingDate,
+            isOngoing: bizMeta.isOngoing,
+            qaVerified: false,
+            year: bizMeta.year,
+            sittingDates: bizMeta.sortedDescDates,
+            sourceUrl: 'https://sansad.in/rs/questions/questions-and-answers',
+          });
+        }
+      }
+
+      if (rsSessions.length > 0) {
+        rsLatestSession = rsSessions[0];
+      }
+    } catch (err) {
+      warnings.push(`Rajya Sabha session auto-detection failed: ${err instanceof Error ? err.message : String(err)}`);
     }
 
-    if (rsSessions.length > 0) {
-      rsLatestSession = rsSessions[0];
-    }
-  } catch (err) {
-    warnings.push(`Rajya Sabha session auto-detection failed: ${err instanceof Error ? err.message : String(err)}`);
-  }
+    return { latestSession: rsLatestSession, sessions: rsSessions };
+  })();
+
+  const [lokSabha, rajyaSabha] = await Promise.all([lsTask, rsTask]);
 
   const response: SessionsDiscoveryResponse = {
-    lokSabha: {
-      latestTerm: lsLatestTerm,
-      latestSession: lsLatestSession,
-      terms: lsTerms.slice(0, 6),
-    },
-    rajyaSabha: {
-      latestSession: rsLatestSession,
-      sessions: rsSessions,
-    },
+    lokSabha,
+    rajyaSabha,
     detectedAt: new Date().toISOString(),
     warnings,
   };

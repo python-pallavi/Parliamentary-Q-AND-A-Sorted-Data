@@ -35,6 +35,10 @@ service cloud.firestore {
       return arr is list && arr.size() <= maxLen && (arr.size() == 0 || (arr[0] is string && arr[0].size() <= 300));
     }
 
+    function isOwnedDeterministicId(docId) {
+      return docId.matches('^' + request.auth.uid + '__[a-zA-Z0-9_\\-]+$');
+    }
+
     function isValidSavedStory(data) {
       return data.keys().hasAll([
         'userId',
@@ -67,16 +71,21 @@ service cloud.firestore {
         'userId',
         'questionKey',
         'house',
+        'termNumber',
+        'sessionNumber',
+        'sessionYear',
         'sessionLabel',
         'questionNumber',
         'questionType',
         'subject',
         'ministry',
+        'askedBy',
         'sittingDate',
         'compositeScore',
         'tableCount',
         'numericTokenCount',
         'pdfUrl',
+        'docUrl',
         'portalUrl',
         'bookmarked',
         'storyStatus',
@@ -87,6 +96,10 @@ service cloud.firestore {
         'storyAngles',
         'keyFiguresSummary',
         'tableTitles',
+        'topicGroupId',
+        'topicGroupTitle',
+        'matchKind',
+        'matchReason',
         'createdAt',
         'updatedAt'
       ]) &&
@@ -94,11 +107,15 @@ service cloud.firestore {
       data.userId == request.auth.uid &&
       isValidId(data.questionKey) &&
       data.house in ['LS', 'RS'] &&
+      (!('termNumber' in data) || (data.termNumber is int && data.termNumber >= 0 && data.termNumber <= 100)) &&
+      (!('sessionNumber' in data) || (data.sessionNumber is int && data.sessionNumber >= 0 && data.sessionNumber <= 1000)) &&
+      (!('sessionYear' in data) || (data.sessionYear is int && data.sessionYear >= 0 && data.sessionYear <= 2100)) &&
       isValidString(data.sessionLabel, 1, 120) &&
       isValidString(data.questionNumber, 1, 32) &&
       data.questionType in ['STARRED', 'UNSTARRED', 'SHORT_NOTICE', 'OTHER'] &&
       isValidString(data.subject, 1, 400) &&
       isValidString(data.ministry, 1, 200) &&
+      (!('askedBy' in data) || isValidBoundedStringList(data.askedBy, 15)) &&
       isValidString(data.sittingDate, 0, 32) &&
       data.compositeScore is number &&
       data.compositeScore >= 0 &&
@@ -110,6 +127,7 @@ service cloud.firestore {
       data.numericTokenCount >= 0 &&
       data.numericTokenCount <= 1000000 &&
       isValidString(data.pdfUrl, 0, 600) &&
+      (!('docUrl' in data) || isValidString(data.docUrl, 0, 600)) &&
       isValidString(data.portalUrl, 0, 300) &&
       data.bookmarked is bool &&
       data.storyStatus in ['to_pitch', 'investigating', 'filed', 'archive'] &&
@@ -117,9 +135,45 @@ service cloud.firestore {
       isValidString(data.personalNotes, 0, 8000) &&
       isValidString(data.suggestedHeadline, 0, 300) &&
       isValidString(data.newsroomSummary, 0, 2000) &&
-      isValidBoundedStringList(data.storyAngles, 5) &&
+      isValidBoundedStringList(data.storyAngles, 10) &&
       isValidString(data.keyFiguresSummary, 0, 2000) &&
       isValidBoundedStringList(data.tableTitles, 8) &&
+      (!('topicGroupId' in data) || isValidString(data.topicGroupId, 0, 128)) &&
+      (!('topicGroupTitle' in data) || isValidString(data.topicGroupTitle, 0, 160)) &&
+      (!('matchKind' in data) || data.matchKind in ['primary', 'exact', 'broader', 'manual', '']) &&
+      (!('matchReason' in data) || isValidString(data.matchReason, 0, 240)) &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidTopicGroup(data) {
+      return data.keys().hasAll([
+        'userId',
+        'title',
+        'keywords',
+        'primaryStoryId',
+        'primaryQuestionKey',
+        'excludedQuestionKeys',
+        'createdAt',
+        'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'userId',
+        'title',
+        'keywords',
+        'primaryStoryId',
+        'primaryQuestionKey',
+        'excludedQuestionKeys',
+        'createdAt',
+        'updatedAt'
+      ]) &&
+      isValidId(data.userId) &&
+      data.userId == request.auth.uid &&
+      isValidString(data.title, 1, 160) &&
+      isValidBoundedStringList(data.keywords, 12) &&
+      isValidId(data.primaryStoryId) &&
+      isValidId(data.primaryQuestionKey) &&
+      isValidBoundedStringList(data.excludedQuestionKeys, 50) &&
       data.createdAt is timestamp &&
       data.updatedAt is timestamp;
     }
@@ -173,11 +227,18 @@ service cloud.firestore {
     }
 
     match /savedStories/{storyId} {
-      allow get: if isSignedIn() && isValidId(storyId) && existing().userId == request.auth.uid;
+      // Allow users to check existence of their own deterministic ID before creating a bookmark,
+      // while blocking reads of other users' existing or non-existing story documents.
+      allow get: if isSignedIn() && isValidId(storyId) && (
+        resource == null
+          ? isOwnedDeterministicId(storyId)
+          : resource.data.userId == request.auth.uid
+      );
       allow list: if isSignedIn() && resource.data.userId == request.auth.uid;
 
       allow create: if isVerifiedUser() &&
         isValidId(storyId) &&
+        isOwnedDeterministicId(storyId) &&
         isValidSavedStory(incoming()) &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time;
@@ -195,6 +256,11 @@ service cloud.firestore {
           'storyStatus',
           'tags',
           'personalNotes',
+          'askedBy',
+          'docUrl',
+          'termNumber',
+          'sessionNumber',
+          'sessionYear',
           'compositeScore',
           'tableCount',
           'numericTokenCount',
@@ -203,10 +269,48 @@ service cloud.firestore {
           'storyAngles',
           'keyFiguresSummary',
           'tableTitles',
+          'topicGroupId',
+          'topicGroupTitle',
+          'matchKind',
+          'matchReason',
           'updatedAt'
         ]);
 
       allow delete: if isVerifiedUser() && isValidId(storyId) && existing().userId == request.auth.uid;
+    }
+
+    match /topicGroups/{groupId} {
+      allow get: if isSignedIn() && isValidId(groupId) && (
+        resource == null
+          ? isOwnedDeterministicId(groupId)
+          : resource.data.userId == request.auth.uid
+      );
+      allow list: if isSignedIn() && resource.data.userId == request.auth.uid;
+
+      allow create: if isVerifiedUser() &&
+        isValidId(groupId) &&
+        isOwnedDeterministicId(groupId) &&
+        isValidTopicGroup(incoming()) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedUser() &&
+        isValidId(groupId) &&
+        isValidTopicGroup(incoming()) &&
+        existing().userId == request.auth.uid &&
+        incoming().userId == existing().userId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'title',
+          'keywords',
+          'primaryStoryId',
+          'primaryQuestionKey',
+          'excludedQuestionKeys',
+          'updatedAt'
+        ]);
+
+      allow delete: if isVerifiedUser() && isValidId(groupId) && existing().userId == request.auth.uid;
     }
 
     match /researchSnapshots/{snapshotId} {

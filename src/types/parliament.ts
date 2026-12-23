@@ -16,6 +16,8 @@ export interface SessionInfo {
   firstSittingDate?: string;
   lastSittingDate?: string;
   isOngoing?: boolean;
+  questionCount?: number;
+  qaVerified?: boolean;
   year: number;
   sittingDates: string[];
   sourceUrl: string;
@@ -132,21 +134,28 @@ export interface QuestionRecord {
   analysis?: DataRichnessAnalysis;
 }
 
+export type MatchKind = 'primary' | 'exact' | 'broader' | 'manual' | '';
+
 export interface SavedStoryRecord {
   id: string;
   userId: string;
   questionKey: string;
   house: ParliamentHouse;
+  termNumber?: number;
+  sessionNumber?: number;
+  sessionYear?: number;
   sessionLabel: string;
   questionNumber: string;
   questionType: QuestionType;
   subject: string;
   ministry: string;
+  askedBy?: string[];
   sittingDate: string;
   compositeScore: number;
   tableCount: number;
   numericTokenCount: number;
   pdfUrl: string;
+  docUrl?: string;
   portalUrl: string;
   bookmarked: boolean;
   storyStatus: StoryStatus;
@@ -157,8 +166,63 @@ export interface SavedStoryRecord {
   storyAngles: string[];
   keyFiguresSummary: string;
   tableTitles: string[];
+  topicGroupId?: string;
+  topicGroupTitle?: string;
+  matchKind?: MatchKind;
+  matchReason?: string;
   updatedAt?: unknown;
   createdAt?: unknown;
+}
+
+export interface TopicGroupRecord {
+  id: string;
+  userId: string;
+  title: string;
+  keywords: string[];
+  primaryStoryId: string;
+  primaryQuestionKey: string;
+  excludedQuestionKeys: string[];
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface RelatedDocumentResult {
+  id: string;
+  house: ParliamentHouse;
+  termNumber?: number;
+  sessionNumber: number;
+  sessionYear?: number;
+  sessionLabel: string;
+  questionNumber: string;
+  questionType: QuestionType;
+  subject: string;
+  ministry: string;
+  askedBy: string[];
+  sittingDate: string;
+  pdfUrl: string | null;
+  docUrl: string | null;
+  portalUrl: string;
+  matchKind: 'exact' | 'broader' | 'manual';
+  matchReason: string;
+  matchedTerms: string[];
+  relevanceScore: number;
+  excerpt?: string;
+}
+
+export interface RelatedSearchResponse {
+  topicTitle: string;
+  seedTerms: string[];
+  corePhrases: string[];
+  exactMatches: RelatedDocumentResult[];
+  broaderMatches: RelatedDocumentResult[];
+  manualMatches?: RelatedDocumentResult[];
+  searchedSessions: {
+    lsSessions: number;
+    rsSessions: number;
+    totalDocsScanned: number;
+    yearsCovered: string[];
+  };
+  generatedAt: string;
 }
 
 export interface ResearchSnapshotSummaryItem {

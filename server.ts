@@ -19,7 +19,8 @@ import {
   analyzePortalTextFallback,
 } from './server/localExtractor.ts';
 import { analyzeParliamentDocument } from './server/geminiAnalyzer.ts';
-import type { DataRichnessAnalysis, QuestionRecord } from './src/types/parliament.ts';
+import { findRelatedParliamentDocuments } from './server/relatedSearch.ts';
+import type { DataRichnessAnalysis, ParliamentHouse, QuestionRecord } from './src/types/parliament.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -497,6 +498,66 @@ app.post('/api/research/enhance-ai', async (req, res) => {
     const message = err instanceof Error ? err.message : 'AI enhancement failed';
     const status = message.includes('429') || message.toLowerCase().includes('rate limit') ? 429 : 502;
     res.status(status).json({ error: message });
+  }
+});
+
+// Cross-session, cross-house Related Documents search (LS all recent terms + RS all sessions including question body)
+app.post('/api/research/related', async (req, res) => {
+  try {
+    const rawSeed = req.body?.seed as Record<string, unknown> | undefined;
+    if (
+      !rawSeed ||
+      typeof rawSeed.id !== 'string' ||
+      typeof rawSeed.subject !== 'string' ||
+      !rawSeed.subject.trim()
+    ) {
+      res.status(400).json({ error: 'A valid parliamentary question seed is required.' });
+      return;
+    }
+
+    const houseRaw = String(rawSeed.house || 'LS').toUpperCase();
+    const house: ParliamentHouse = houseRaw === 'RS' ? 'RS' : 'LS';
+
+    const excludedIds = Array.isArray(req.body?.excludedIds)
+      ? req.body.excludedIds
+          .filter((v: unknown): v is string => typeof v === 'string' && v.length <= 160)
+          .slice(0, 100)
+      : [];
+
+    const manualQuery =
+      typeof req.body?.manualQuery === 'string'
+        ? req.body.manualQuery.trim().slice(0, 120)
+        : undefined;
+
+    const result = await findRelatedParliamentDocuments({
+      seed: {
+        id: rawSeed.id.slice(0, 160),
+        house,
+        termNumber: typeof rawSeed.termNumber === 'number' ? rawSeed.termNumber : undefined,
+        sessionNumber: typeof rawSeed.sessionNumber === 'number' ? rawSeed.sessionNumber : undefined,
+        sittingDate: typeof rawSeed.sittingDate === 'string' ? rawSeed.sittingDate.slice(0, 32) : undefined,
+        subject: rawSeed.subject.slice(0, 500),
+        ministry: typeof rawSeed.ministry === 'string' ? rawSeed.ministry.slice(0, 200) : '',
+        questionText: typeof rawSeed.questionText === 'string' ? rawSeed.questionText.slice(0, 4000) : null,
+        answerText: typeof rawSeed.answerText === 'string' ? rawSeed.answerText.slice(0, 4000) : null,
+        summary: typeof rawSeed.summary === 'string' ? rawSeed.summary.slice(0, 2000) : null,
+        keyFiguresSummary:
+          typeof rawSeed.keyFiguresSummary === 'string'
+            ? rawSeed.keyFiguresSummary.slice(0, 2000)
+            : null,
+        tags: Array.isArray(rawSeed.tags)
+          ? rawSeed.tags.filter((t: unknown): t is string => typeof t === 'string').slice(0, 10)
+          : [],
+      },
+      excludedIds,
+      manualQuery,
+    });
+
+    res.json(result);
+  } catch (err) {
+    const message =
+      err instanceof Error ? err.message : 'Unable to search related parliamentary documents.';
+    res.status(502).json({ error: message });
   }
 });
 

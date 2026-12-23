@@ -15,18 +15,22 @@ import {
 import { auth, db, handleFirestoreError, OperationType } from '../firebase.ts';
 import type {
   HouseSelection,
+  MatchKind,
   QuestionRecord,
+  RelatedDocumentResult,
   ResearchSnapshot,
   ResearchSnapshotSummaryItem,
   SavedStoryRecord,
   StoryStatus,
+  TopicGroupRecord,
 } from '../types/parliament.ts';
 
 const SAVED_STORIES_COLLECTION = 'savedStories';
+const TOPIC_GROUPS_COLLECTION = 'topicGroups';
 const SNAPSHOTS_COLLECTION = 'researchSnapshots';
 
-function sanitizeIdPart(raw: string): string {
-  return raw.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 60) || 'item';
+function sanitizeIdPart(raw: string, maxLen = 80): string {
+  return raw.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, maxLen) || 'item';
 }
 
 function clampString(raw: string | null | undefined, max: number): string {
@@ -35,18 +39,53 @@ function clampString(raw: string | null | undefined, max: number): string {
 
 function clampStringArray(raw: string[] | undefined, maxItems: number, maxLen: number): string[] {
   if (!Array.isArray(raw)) return [];
-  return raw
-    .map((item) => clampString(item, maxLen))
-    .filter(Boolean)
-    .slice(0, maxItems);
-}
-
-export function buildStoryDocId(userId: string, questionKey: string): string {
-  return `${sanitizeIdPart(userId)}__${sanitizeIdPart(questionKey)}`.slice(0, 128);
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const item of raw) {
+    const cleaned = clampString(item, maxLen);
+    if (!cleaned) continue;
+    const dedupeKey = cleaned.toLowerCase();
+    if (seen.has(dedupeKey)) continue;
+    seen.add(dedupeKey);
+    out.push(cleaned);
+    if (out.length >= maxItems) break;
+  }
+  return out;
 }
 
 export function buildQuestionKey(questionId: string): string {
-  return sanitizeIdPart(questionId).slice(0, 128);
+  return sanitizeIdPart(questionId, 80);
+}
+
+export function buildStoryDocId(userId: string, questionKey: string): string {
+  // Keep raw auth UID prefix intact so Firestore rule `isOwnedDeterministicId` matches identically
+  const safeKey = sanitizeIdPart(questionKey, Math.max(10, 126 - userId.length));
+  return `${userId}__${safeKey}`.slice(0, 128);
+}
+
+export function buildTopicGroupId(userId: string, seedQuestionKey: string): string {
+  const safeSuffix = sanitizeIdPart(`grp_${seedQuestionKey}`, Math.max(10, 126 - userId.length));
+  return `${userId}__${safeSuffix}`.slice(0, 128);
+}
+
+function safeHttpsOrEmpty(raw: string | null | undefined, max: number): string {
+  const cleaned = clampString(raw, max);
+  if (!cleaned) return '';
+  try {
+    const u = new URL(cleaned);
+    return u.protocol === 'https:' ? u.toString().slice(0, max) : '';
+  } catch {
+    return '';
+  }
+}
+
+function deriveDefaultTopicTitle(subject: string): string {
+  const cleaned = subject
+    .replace(/\s+/g, ' ')
+    .replace(/[?!.]+$/, '')
+    .trim();
+  const base = cleaned.length > 72 ? `${cleaned.slice(0, 69).trim()}…` : cleaned;
+  return base ? `${base} – Related Questions` : 'Related Parliamentary Questions';
 }
 
 export async function fetchUserSavedStories(userId: string): Promise<SavedStoryRecord[]> {
@@ -55,7 +94,7 @@ export async function fetchUserSavedStories(userId: string): Promise<SavedStoryR
       collection(db, SAVED_STORIES_COLLECTION),
       where('userId', '==', userId),
       orderBy('updatedAt', 'desc'),
-      limit(100),
+      limit(150),
     );
     const snap = await getDocs(q);
     return snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<SavedStoryRecord, 'id'>) }));
@@ -65,7 +104,7 @@ export async function fetchUserSavedStories(userId: string): Promise<SavedStoryR
       const qFallback = query(
         collection(db, SAVED_STORIES_COLLECTION),
         where('userId', '==', userId),
-        limit(100),
+        limit(150),
       );
       const snap = await getDocs(qFallback);
       const items = snap.docs.map((d) => ({
@@ -80,12 +119,127 @@ export async function fetchUserSavedStories(userId: string): Promise<SavedStoryR
   }
 }
 
+export async function fetchUserTopicGroups(userId: string): Promise<TopicGroupRecord[]> {
+  try {
+    const q = query(
+      collection(db, TOPIC_GROUPS_COLLECTION),
+      where('userId', '==', userId),
+      orderBy('updatedAt', 'desc'),
+      limit(100),
+    );
+    const snap = await getDocs(q);
+    return snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<TopicGroupRecord, 'id'>) }));
+  } catch {
+    try {
+      const qFallback = query(
+        collection(db, TOPIC_GROUPS_COLLECTION),
+        where('userId', '==', userId),
+        limit(100),
+      );
+      const snap = await getDocs(qFallback);
+      return snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<TopicGroupRecord, 'id'>) }));
+    } catch (fallbackErr) {
+      handleFirestoreError(fallbackErr, OperationType.LIST, TOPIC_GROUPS_COLLECTION);
+    }
+  }
+}
+
+export async function upsertTopicGroup(params: {
+  groupId?: string;
+  title: string;
+  keywords: string[];
+  primaryStoryId: string;
+  primaryQuestionKey: string;
+  excludedQuestionKeys?: string[];
+}): Promise<TopicGroupRecord> {
+  const uid = auth.currentUser?.uid;
+  if (!uid) {
+    throw new Error('Please sign in with Google to save topic groups.');
+  }
+
+  const groupId = params.groupId || buildTopicGroupId(uid, params.primaryQuestionKey);
+  const ref = doc(db, TOPIC_GROUPS_COLLECTION, groupId);
+  const path = `${TOPIC_GROUPS_COLLECTION}/${groupId}`;
+
+  const safeTitle = clampString(params.title, 160) || 'Related Parliamentary Questions';
+  const safeKeywords = clampStringArray(params.keywords, 12, 48);
+  const safePrimaryStoryId = sanitizeIdPart(params.primaryStoryId, 128);
+  const safePrimaryQuestionKey = sanitizeIdPart(params.primaryQuestionKey, 128);
+  const safeExcluded = clampStringArray(params.excludedQuestionKeys, 50, 128);
+
+  try {
+    const existing = await getDoc(ref);
+    if (existing.exists()) {
+      const patch = {
+        title: safeTitle,
+        keywords: safeKeywords,
+        primaryStoryId: safePrimaryStoryId,
+        primaryQuestionKey: safePrimaryQuestionKey,
+        excludedQuestionKeys: safeExcluded,
+        updatedAt: serverTimestamp(),
+      };
+      await updateDoc(ref, patch);
+      return {
+        id: groupId,
+        ...(existing.data() as Omit<TopicGroupRecord, 'id'>),
+        ...patch,
+        updatedAt: new Date().toISOString(),
+      };
+    }
+
+    const createPayload = {
+      userId: uid,
+      title: safeTitle,
+      keywords: safeKeywords,
+      primaryStoryId: safePrimaryStoryId,
+      primaryQuestionKey: safePrimaryQuestionKey,
+      excludedQuestionKeys: safeExcluded,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    };
+    await setDoc(ref, createPayload);
+    return {
+      id: groupId,
+      ...createPayload,
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function addExcludedKeyToGroup(
+  groupId: string,
+  questionKeyToExclude: string,
+  currentExcluded: string[],
+): Promise<string[]> {
+  const uid = auth.currentUser?.uid;
+  if (!uid) throw new Error('Please sign in first.');
+  const nextExcluded = clampStringArray([...currentExcluded, questionKeyToExclude], 50, 128);
+  const path = `${TOPIC_GROUPS_COLLECTION}/${groupId}`;
+  try {
+    await updateDoc(doc(db, TOPIC_GROUPS_COLLECTION, groupId), {
+      excludedQuestionKeys: nextExcluded,
+      updatedAt: serverTimestamp(),
+    });
+    return nextExcluded;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
 export async function upsertSavedStory(params: {
   record: QuestionRecord;
   bookmarked: boolean;
   storyStatus: StoryStatus;
   tags: string[];
   personalNotes: string;
+  storyAngles?: string[];
+  topicGroupId?: string;
+  topicGroupTitle?: string;
+  matchKind?: MatchKind;
+  matchReason?: string;
 }): Promise<SavedStoryRecord> {
   const uid = auth.currentUser?.uid;
   if (!uid) {
@@ -105,21 +259,54 @@ export async function upsertSavedStory(params: {
     : '';
 
   const tags = clampStringArray(params.tags, 8, 40);
-  const storyAngles = clampStringArray(params.record.analysis?.storyAngles, 5, 300);
+  const storyAngles = clampStringArray(
+    params.storyAngles ?? params.record.analysis?.storyAngles,
+    10,
+    300,
+  );
   const tableTitles = clampStringArray(
     params.record.analysis?.extractedTables?.map((t) => t.title),
     8,
     180,
   );
+  const askedBy = clampStringArray(params.record.askedBy, 15, 120);
+  const docUrl = safeHttpsOrEmpty(params.record.docUrl, 600);
+  const pdfUrl = safeHttpsOrEmpty(params.record.pdfUrl, 600);
+  const portalUrl =
+    safeHttpsOrEmpty(params.record.portalUrl, 300) ||
+    (params.record.house === 'RS'
+      ? 'https://sansad.in/rs/questions/questions-and-answers'
+      : 'https://sansad.in/ls/questions/questions-and-answers');
 
-  const safePayload = {
+  const safeTermNumber =
+    typeof params.record.termNumber === 'number' && Number.isFinite(params.record.termNumber)
+      ? Math.max(0, Math.min(100, Math.round(params.record.termNumber)))
+      : 0;
+  const safeSessionNumber =
+    typeof params.record.sessionNumber === 'number' && Number.isFinite(params.record.sessionNumber)
+      ? Math.max(0, Math.min(1000, Math.round(params.record.sessionNumber)))
+      : 0;
+  const safeSessionYear =
+    typeof params.record.sessionYear === 'number' && Number.isFinite(params.record.sessionYear)
+      ? Math.max(0, Math.min(2100, Math.round(params.record.sessionYear)))
+      : 0;
+
+  const commonUpdatePayload: Record<string, unknown> = {
     bookmarked: Boolean(params.bookmarked),
     storyStatus: params.storyStatus,
     tags,
     personalNotes: clampString(params.personalNotes, 8000),
-    compositeScore: Number(params.record.analysis?.compositeScore || 0),
-    tableCount: Math.max(0, Math.round(params.record.analysis?.tableCount || 0)),
-    numericTokenCount: Math.max(0, Math.round(params.record.analysis?.numericTokenCount || 0)),
+    askedBy,
+    docUrl,
+    termNumber: safeTermNumber,
+    sessionNumber: safeSessionNumber,
+    sessionYear: safeSessionYear,
+    compositeScore: Math.max(0, Math.min(100, Number(params.record.analysis?.compositeScore || 0))),
+    tableCount: Math.max(0, Math.min(500, Math.round(params.record.analysis?.tableCount || 0))),
+    numericTokenCount: Math.max(
+      0,
+      Math.min(1000000, Math.round(params.record.analysis?.numericTokenCount || 0)),
+    ),
     suggestedHeadline: clampString(
       params.record.analysis?.suggestedHeadline || params.record.subject,
       300,
@@ -131,17 +318,38 @@ export async function upsertSavedStory(params: {
     updatedAt: serverTimestamp(),
   };
 
+  if (typeof params.topicGroupId === 'string') {
+    commonUpdatePayload.topicGroupId = clampString(params.topicGroupId, 128);
+  }
+  if (typeof params.topicGroupTitle === 'string') {
+    commonUpdatePayload.topicGroupTitle = clampString(params.topicGroupTitle, 160);
+  }
+  if (typeof params.matchKind === 'string') {
+    commonUpdatePayload.matchKind = params.matchKind;
+  }
+  if (typeof params.matchReason === 'string') {
+    commonUpdatePayload.matchReason = clampString(params.matchReason, 240);
+  }
+
   try {
     const existing = await getDoc(ref);
     if (existing.exists()) {
-      await updateDoc(ref, safePayload);
+      const existingData = existing.data() as Omit<SavedStoryRecord, 'id'>;
+      await updateDoc(ref, commonUpdatePayload);
       return {
         id: docId,
-        ...(existing.data() as Omit<SavedStoryRecord, 'id'>),
-        ...safePayload,
+        ...existingData,
+        ...(commonUpdatePayload as Partial<SavedStoryRecord>),
         updatedAt: new Date().toISOString(),
       };
     }
+
+    const defaultGroupId =
+      params.topicGroupId !== undefined ? params.topicGroupId : buildTopicGroupId(uid, questionKey);
+    const defaultGroupTitle =
+      params.topicGroupTitle !== undefined
+        ? params.topicGroupTitle
+        : deriveDefaultTopicTitle(params.record.subject);
 
     const createPayload = {
       userId: uid,
@@ -153,22 +361,66 @@ export async function upsertSavedStory(params: {
       subject: clampString(params.record.subject, 400) || 'Untitled Question',
       ministry: clampString(params.record.ministry, 200) || 'Unspecified Ministry',
       sittingDate: clampString(params.record.sittingDate, 32),
-      pdfUrl: clampString(params.record.pdfUrl || '', 600),
-      portalUrl: clampString(params.record.portalUrl, 300) || 'https://sansad.in',
-      ...safePayload,
+      pdfUrl,
+      portalUrl,
+      topicGroupId: clampString(defaultGroupId, 128),
+      topicGroupTitle: clampString(defaultGroupTitle, 160),
+      matchKind: (params.matchKind ?? 'primary') as MatchKind,
+      matchReason: clampString(params.matchReason ?? '', 240),
+      ...commonUpdatePayload,
       createdAt: serverTimestamp(),
     };
 
     await setDoc(ref, createPayload);
     return {
       id: docId,
-      ...createPayload,
+      ...(createPayload as Omit<SavedStoryRecord, 'id'>),
       createdAt: new Date().toISOString(),
       updatedAt: new Date().toISOString(),
     };
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
   }
+}
+
+export async function saveRelatedDocToGroup(params: {
+  related: RelatedDocumentResult;
+  groupId: string;
+  groupTitle: string;
+  storyStatus?: StoryStatus;
+}): Promise<SavedStoryRecord> {
+  const record: QuestionRecord = {
+    id: params.related.id,
+    house: params.related.house,
+    termNumber: params.related.termNumber,
+    sessionNumber: params.related.sessionNumber,
+    sessionYear: params.related.sessionYear,
+    sessionLabel: params.related.sessionLabel,
+    questionNumber: params.related.questionNumber,
+    questionType: params.related.questionType,
+    subject: params.related.subject,
+    ministry: params.related.ministry,
+    askedBy: params.related.askedBy,
+    sittingDate: params.related.sittingDate,
+    questionText: null,
+    answerText: null,
+    pdfUrl: params.related.pdfUrl,
+    docUrl: params.related.docUrl,
+    portalUrl: params.related.portalUrl,
+    status: 'indexed',
+  };
+
+  return upsertSavedStory({
+    record,
+    bookmarked: true,
+    storyStatus: params.storyStatus ?? 'to_pitch',
+    tags: [],
+    personalNotes: '',
+    topicGroupId: params.groupId,
+    topicGroupTitle: params.groupTitle,
+    matchKind: params.related.matchKind,
+    matchReason: params.related.matchReason,
+  });
 }
 
 export async function updateSavedStoryFields(
@@ -178,6 +430,11 @@ export async function updateSavedStoryFields(
     storyStatus?: StoryStatus;
     tags?: string[];
     personalNotes?: string;
+    storyAngles?: string[];
+    topicGroupId?: string;
+    topicGroupTitle?: string;
+    matchKind?: MatchKind;
+    matchReason?: string;
   },
 ): Promise<void> {
   const uid = auth.currentUser?.uid;
@@ -189,6 +446,21 @@ export async function updateSavedStoryFields(
   if (updates.tags) patch.tags = clampStringArray(updates.tags, 8, 40);
   if (typeof updates.personalNotes === 'string') {
     patch.personalNotes = clampString(updates.personalNotes, 8000);
+  }
+  if (Array.isArray(updates.storyAngles)) {
+    patch.storyAngles = clampStringArray(updates.storyAngles, 10, 300);
+  }
+  if (typeof updates.topicGroupId === 'string') {
+    patch.topicGroupId = clampString(updates.topicGroupId, 128);
+  }
+  if (typeof updates.topicGroupTitle === 'string') {
+    patch.topicGroupTitle = clampString(updates.topicGroupTitle, 160);
+  }
+  if (typeof updates.matchKind === 'string') {
+    patch.matchKind = updates.matchKind;
+  }
+  if (typeof updates.matchReason === 'string') {
+    patch.matchReason = clampString(updates.matchReason, 240);
   }
   try {
     await updateDoc(doc(db, SAVED_STORIES_COLLECTION, storyId), patch);
@@ -242,7 +514,7 @@ export async function saveResearchSnapshot(params: {
     throw new Error('Please sign in with Google to save research snapshots.');
   }
 
-  const snapshotId = sanitizeIdPart(`snap_${Date.now()}_${uid.slice(0, 8)}`).slice(0, 128);
+  const snapshotId = sanitizeIdPart(`snap_${Date.now()}_${uid.slice(0, 8)}`, 128);
   const path = `${SNAPSHOTS_COLLECTION}/${snapshotId}`;
 
   const analyzed = params.records.filter((r) => Boolean(r.analysis));
@@ -265,7 +537,7 @@ export async function saveResearchSnapshot(params: {
     compositeScore: Number(r.analysis?.compositeScore || 0),
     tableCount: Math.max(0, Math.round(r.analysis?.tableCount || 0)),
     numericTokenCount: Math.max(0, Math.round(r.analysis?.numericTokenCount || 0)),
-    pdfUrl: clampString(r.pdfUrl || '', 400),
+    pdfUrl: safeHttpsOrEmpty(r.pdfUrl, 400),
     suggestedHeadline: clampString(r.analysis?.suggestedHeadline || r.subject, 200),
   }));
 

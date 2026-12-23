@@ -10,6 +10,7 @@ import {
   Sparkles,
   X,
 } from 'lucide-react';
+import { getFriendlyFirestoreMessage } from '../firebase.ts';
 import { downloadTableCsv, tableToTsv } from '../lib/exports.ts';
 import { formatContentCategory } from '../lib/scoring.ts';
 import type {
@@ -35,6 +36,7 @@ interface InspectionDrawerProps {
     storyStatus: StoryStatus;
     tags: string[];
     personalNotes: string;
+    storyAngles: string[];
   }) => Promise<void>;
 }
 
@@ -87,8 +89,14 @@ export function InspectionDrawer({
   const [storyStatus, setStoryStatus] = useState<StoryStatus>(savedStory?.storyStatus ?? 'to_pitch');
   const [tagsInput, setTagsInput] = useState<string>((savedStory?.tags || []).join(', '));
   const [personalNotes, setPersonalNotes] = useState<string>(savedStory?.personalNotes ?? '');
+  const [storyAnglesInput, setStoryAnglesInput] = useState<string>(
+    ((savedStory?.storyAngles && savedStory.storyAngles.length > 0
+      ? savedStory.storyAngles
+      : record.analysis?.storyAngles) || []
+    ).join('\n'),
+  );
   const [savingNotes, setSavingNotes] = useState(false);
-  const [saveMessage, setSaveMessage] = useState<string | null>(null);
+  const [saveMessage, setSaveMessage] = useState<{ text: string; isError: boolean } | null>(null);
 
   // Sync draft state when selecting a different record or when saved record loads
   useEffect(() => {
@@ -96,6 +104,12 @@ export function InspectionDrawer({
     setStoryStatus(savedStory?.storyStatus ?? 'to_pitch');
     setTagsInput((savedStory?.tags || []).join(', '));
     setPersonalNotes(savedStory?.personalNotes ?? '');
+    setStoryAnglesInput(
+      ((savedStory?.storyAngles && savedStory.storyAngles.length > 0
+        ? savedStory.storyAngles
+        : record.analysis?.storyAngles) || []
+      ).join('\n'),
+    );
     setSaveMessage(null);
     setAiError(null);
   }, [record.id, savedStory?.id]);
@@ -141,25 +155,43 @@ export function InspectionDrawer({
     }
   };
 
-  const handleSave = async () => {
+  const handleSave = async (overrideBookmarked?: boolean) => {
+    if (!isSignedIn) {
+      onSignIn();
+      return;
+    }
     setSavingNotes(true);
     setSaveMessage(null);
+    const nextBookmarked = overrideBookmarked !== undefined ? overrideBookmarked : bookmarked;
     try {
       const parsedTags = tagsInput
         .split(',')
         .map((t) => t.trim())
         .filter(Boolean)
         .slice(0, 8);
+      const parsedAngles = storyAnglesInput
+        .split('\n')
+        .map((line) => line.trim())
+        .filter(Boolean)
+        .slice(0, 10);
       await onSaveNotes({
         record,
-        bookmarked,
+        bookmarked: nextBookmarked,
         storyStatus,
         tags: parsedTags,
         personalNotes,
+        storyAngles: parsedAngles,
       });
-      setSaveMessage('Saved to your workspace.');
+      setBookmarked(nextBookmarked);
+      setSaveMessage({
+        text: nextBookmarked ? 'Story saved successfully!' : 'Changes saved.',
+        isError: false,
+      });
     } catch (err) {
-      setSaveMessage(err instanceof Error ? err.message : 'Unable to save notes.');
+      setSaveMessage({
+        text: getFriendlyFirestoreMessage(err, 'Unable to save story. Please try again.'),
+        isError: true,
+      });
     } finally {
       setSavingNotes(false);
     }
@@ -257,7 +289,20 @@ export function InspectionDrawer({
               ))}
             </div>
 
-            <div className="flex items-center gap-3 shrink-0 pb-1">
+            <div className="flex items-center gap-2.5 shrink-0 pb-1">
+              <button
+                type="button"
+                disabled={savingNotes}
+                onClick={() => void handleSave(!bookmarked)}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium border transition-colors whitespace-nowrap cursor-pointer disabled:opacity-50 ${
+                  bookmarked
+                    ? 'bg-[#8B2E1E] text-white border-[#8B2E1E]'
+                    : 'bg-white text-[#1C1917] border-[#CFC6B8] hover:border-[#8B2E1E] hover:text-[#8B2E1E]'
+                }`}
+              >
+                <Bookmark className={`w-3.5 h-3.5 ${bookmarked ? 'fill-current' : ''}`} />
+                {bookmarked ? 'Saved' : 'Save Story'}
+              </button>
               {isSafeHttpsUrl(record.docUrl) && (
                 <a
                   href={record.docUrl!}
@@ -693,12 +738,26 @@ export function InspectionDrawer({
               </div>
 
               <div>
+                <label htmlFor="story-angles-textarea" className="block text-xs font-medium text-[#57534E] mb-1.5">
+                  Possible story angles (one per line, up to 10)
+                </label>
+                <textarea
+                  id="story-angles-textarea"
+                  rows={4}
+                  value={storyAnglesInput}
+                  onChange={(e) => setStoryAnglesInput(e.target.value)}
+                  placeholder="Write your own possible headlines or angles, one per line…"
+                  className="w-full bg-white border border-[#CFC6B8] p-3 text-sm text-[#1C1917] leading-relaxed focus:outline-none focus:border-[#8B2E1E]"
+                />
+              </div>
+
+              <div>
                 <label htmlFor="personal-notes-textarea" className="block text-xs font-medium text-[#57534E] mb-1.5">
                   Reporting notes &amp; follow-up questions
                 </label>
                 <textarea
                   id="personal-notes-textarea"
-                  rows={8}
+                  rows={7}
                   value={personalNotes}
                   onChange={(e) => setPersonalNotes(e.target.value)}
                   placeholder="Draft story leads, state comparisons to cross-check, RTI follow-ups, or quotes to verify…"
@@ -706,18 +765,24 @@ export function InspectionDrawer({
                 />
               </div>
 
-              <div className="flex items-center gap-3">
+              <div className="flex flex-wrap items-center gap-3">
                 <button
                   type="button"
                   disabled={savingNotes || !isSignedIn}
-                  onClick={handleSave}
+                  onClick={() => void handleSave()}
                   className="inline-flex items-center gap-2 px-4 py-2 text-sm font-medium bg-[#8B2E1E] text-white hover:bg-[#722416] transition-colors cursor-pointer disabled:opacity-50"
                 >
                   <Save className="w-4 h-4" />
                   {savingNotes ? 'Saving…' : 'Save Notes'}
                 </button>
                 {saveMessage && (
-                  <span className="text-xs text-[#57534E]">{saveMessage}</span>
+                  <span
+                    className={`text-xs font-medium ${
+                      saveMessage.isError ? 'text-[#8B2E1E]' : 'text-[#1B4332]'
+                    }`}
+                  >
+                    {saveMessage.text}
+                  </span>
                 )}
               </div>
             </div>

@@ -2,7 +2,7 @@
   "entities": {
     "SavedStory": {
       "title": "SavedStory",
-      "description": "A bookmarked parliamentary question-and-answer record with personal journalist notes and workflow status.",
+      "description": "A bookmarked parliamentary question-and-answer record with MP metadata, personal journalist notes, editable story angles, topic grouping, and workflow status.",
       "type": "object",
       "properties": {
         "userId": {
@@ -23,6 +23,15 @@
           "type": "string",
           "enum": ["LS", "RS"],
           "description": "House of Parliament."
+        },
+        "termNumber": {
+          "type": "integer"
+        },
+        "sessionNumber": {
+          "type": "integer"
+        },
+        "sessionYear": {
+          "type": "integer"
         },
         "sessionLabel": {
           "type": "string",
@@ -48,6 +57,10 @@
           "minLength": 1,
           "maxLength": 200
         },
+        "askedBy": {
+          "type": "array",
+          "description": "Up to 15 MP names who asked the question."
+        },
         "sittingDate": {
           "type": "string",
           "maxLength": 32
@@ -62,6 +75,10 @@
           "type": "integer"
         },
         "pdfUrl": {
+          "type": "string",
+          "maxLength": 600
+        },
+        "docUrl": {
           "type": "string",
           "maxLength": 600
         },
@@ -94,7 +111,7 @@
         },
         "storyAngles": {
           "type": "array",
-          "description": "Up to 5 story angles."
+          "description": "Up to 10 editable story angles."
         },
         "keyFiguresSummary": {
           "type": "string",
@@ -103,6 +120,22 @@
         "tableTitles": {
           "type": "array",
           "description": "Up to 8 extracted table titles."
+        },
+        "topicGroupId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "topicGroupTitle": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "matchKind": {
+          "type": "string",
+          "enum": ["primary", "exact", "broader", "manual", ""]
+        },
+        "matchReason": {
+          "type": "string",
+          "maxLength": 240
         },
         "createdAt": {
           "type": "string",
@@ -137,6 +170,60 @@
         "storyAngles",
         "keyFiguresSummary",
         "tableTitles",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "TopicGroup": {
+      "title": "TopicGroup",
+      "description": "A user-owned topic group linking related Lok Sabha and Rajya Sabha parliamentary questions across sessions and years.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "keywords": {
+          "type": "array",
+          "description": "Up to 12 topic keywords."
+        },
+        "primaryStoryId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "primaryQuestionKey": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "excludedQuestionKeys": {
+          "type": "array",
+          "description": "Up to 50 question keys manually removed from this topic group."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "userId",
+        "title",
+        "keywords",
+        "primaryStoryId",
+        "primaryQuestionKey",
+        "excludedQuestionKeys",
         "createdAt",
         "updatedAt"
       ]
@@ -206,7 +293,13 @@
       "schema": {
         "$ref": "#/entities/SavedStory"
       },
-      "description": "User-owned bookmarked parliamentary Q&A stories and personal reporting notes."
+      "description": "User-owned bookmarked parliamentary Q&A stories, MP metadata, topic links, and personal reporting notes."
+    },
+    "/topicGroups/{groupId}": {
+      "schema": {
+        "$ref": "#/entities/TopicGroup"
+      },
+      "description": "User-owned topic groups connecting related parliamentary Q&As across Lok Sabha and Rajya Sabha sessions."
     },
     "/researchSnapshots/{snapshotId}": {
       "schema": {

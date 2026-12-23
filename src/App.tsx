@@ -7,6 +7,7 @@ import { onAuthStateChanged, type User } from 'firebase/auth';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ErrorBoundary } from './components/ErrorBoundary.tsx';
 import { ExportsView } from './components/ExportsView.tsx';
+import { HowToUsePanel } from './components/HowToUsePanel.tsx';
 import { InspectionDrawer } from './components/InspectionDrawer.tsx';
 import { MastheadControls } from './components/MastheadControls.tsx';
 import { ProgressStrip } from './components/ProgressStrip.tsx';
@@ -18,7 +19,7 @@ import {
   type CategoryFilter,
 } from './components/SummaryBreakdownCard.tsx';
 import { TopNavBar, type WorkspaceView } from './components/TopNavBar.tsx';
-import { auth, signInWithGoogle, signOutUser } from './firebase.ts';
+import { auth, getFriendlyFirestoreMessage, signInWithGoogle, signOutUser } from './firebase.ts';
 import {
   buildGoogleSheetsTsv,
   buildRankedReportCsv,
@@ -32,25 +33,33 @@ import {
   sortRecordsByDataRichness,
 } from './lib/scoring.ts';
 import {
+  addExcludedKeyToGroup,
   buildQuestionKey,
+  buildTopicGroupId,
   deleteResearchSnapshot,
   deleteSavedStory,
   fetchUserSavedStories,
   fetchUserSnapshots,
+  fetchUserTopicGroups,
+  saveRelatedDocToGroup,
   saveResearchSnapshot,
   updateSavedStoryFields,
   upsertSavedStory,
+  upsertTopicGroup,
 } from './lib/firestoreStore.ts';
 import type {
   DataRichnessAnalysis,
   HouseSelection,
   QuestionRecord,
+  RelatedDocumentResult,
+  RelatedSearchResponse,
   ResearchProgress,
   ResearchSnapshot,
   SavedStoryRecord,
   SearchMode,
   SessionsDiscoveryResponse,
   StoryStatus,
+  TopicGroupRecord,
 } from './types/parliament.ts';
 
 function dotDateToIso(dot: string): string {
@@ -85,6 +94,7 @@ const INITIAL_PROGRESS: ResearchProgress = {
 
 function ResearchDeskApp() {
   const [activeView, setActiveView] = useState<WorkspaceView>('desk');
+  const [howToUseOpen, setHowToUseOpen] = useState(false);
 
   // Auth & Firebase state
   const [user, setUser] = useState<User | null>(null);
@@ -92,10 +102,16 @@ function ResearchDeskApp() {
   const [authBusy, setAuthBusy] = useState(false);
 
   const [savedStories, setSavedStories] = useState<SavedStoryRecord[]>([]);
+  const [topicGroups, setTopicGroups] = useState<TopicGroupRecord[]>([]);
   const [savedLoading, setSavedLoading] = useState(false);
   const [snapshots, setSnapshots] = useState<ResearchSnapshot[]>([]);
   const [snapshotsLoading, setSnapshotsLoading] = useState(false);
   const [snapshotBusy, setSnapshotBusy] = useState(false);
+
+  // Cross-session Related Documents cache
+  const [relatedCache, setRelatedCache] = useState<Record<string, RelatedSearchResponse>>({});
+  const [relatedLoadingIds, setRelatedLoadingIds] = useState<Set<string>>(new Set());
+  const [relatedErrors, setRelatedErrors] = useState<Record<string, string>>({});
 
   // Live session discovery
   const [sessions, setSessions] = useState<SessionsDiscoveryResponse | null>(null);
@@ -130,14 +146,14 @@ function ResearchDeskApp() {
   const [tablesOnly, setTablesOnly] = useState(false);
   const [bookmarkedOnly, setBookmarkedOnly] = useState(false);
 
-  // Local subtle toast notification
-  const [toast, setToast] = useState<string | null>(null);
+  // Local subtle toast notification (never shows raw Firebase JSON)
+  const [toast, setToast] = useState<{ text: string; isError: boolean } | null>(null);
   const toastTimerRef = useRef<number | null>(null);
 
-  const showToast = useCallback((msg: string) => {
-    setToast(msg);
+  const showToast = useCallback((msg: string, isError = false) => {
+    setToast({ text: msg, isError });
     if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
-    toastTimerRef.current = window.setTimeout(() => setToast(null), 3200);
+    toastTimerRef.current = window.setTimeout(() => setToast(null), isError ? 4600 : 3200);
   }, []);
 
   useEffect(() => {
@@ -153,14 +169,19 @@ function ResearchDeskApp() {
       setSavedLoading(true);
       setSnapshotsLoading(true);
       try {
-        const [storiesData, snapsData] = await Promise.all([
+        const [storiesData, groupsData, snapsData] = await Promise.all([
           fetchUserSavedStories(uid),
+          fetchUserTopicGroups(uid),
           fetchUserSnapshots(uid),
         ]);
         setSavedStories(storiesData);
+        setTopicGroups(groupsData);
         setSnapshots(snapsData);
       } catch (err) {
-        showToast(err instanceof Error ? err.message : 'Unable to load saved workspace data.');
+        showToast(
+          getFriendlyFirestoreMessage(err, 'Unable to load your saved workspace.'),
+          true,
+        );
       } finally {
         setSavedLoading(false);
         setSnapshotsLoading(false);
@@ -173,7 +194,9 @@ function ResearchDeskApp() {
     if (!authReady) return;
     if (!user) {
       setSavedStories([]);
+      setTopicGroups([]);
       setSnapshots([]);
+      setRelatedCache({});
       return;
     }
     void reloadUserData(user.uid);
@@ -623,9 +646,117 @@ function ResearchDeskApp() {
     return set;
   }, [records, savedByQuestionKey]);
 
+  const handleFindRelatedForStory = useCallback(
+    async (
+      story: SavedStoryRecord,
+      options?: { force?: boolean; manualQuery?: string; recordContext?: QuestionRecord },
+    ): Promise<RelatedSearchResponse | null> => {
+      const manualQuery = options?.manualQuery?.trim();
+      if (!manualQuery && !options?.force && relatedCache[story.id]) {
+        return relatedCache[story.id];
+      }
+
+      if (!manualQuery) {
+        setRelatedLoadingIds((prev) => {
+          const next = new Set(prev);
+          next.add(story.id);
+          return next;
+        });
+        setRelatedErrors((prev) => {
+          const next = { ...prev };
+          delete next[story.id];
+          return next;
+        });
+      }
+
+      try {
+        const groupRecord = story.topicGroupId
+          ? topicGroups.find((g) => g.id === story.topicGroupId)
+          : undefined;
+        const excludedIds = groupRecord?.excludedQuestionKeys || [];
+        const ctx = options?.recordContext;
+
+        const res = await fetch('/api/research/related', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            seed: {
+              id: story.questionKey,
+              house: story.house,
+              termNumber: story.termNumber ?? ctx?.termNumber,
+              sessionNumber: story.sessionNumber ?? ctx?.sessionNumber,
+              sittingDate: story.sittingDate,
+              subject: story.subject,
+              ministry: story.ministry,
+              questionText: ctx?.questionText ?? null,
+              answerText: ctx?.answerText ?? null,
+              summary: story.newsroomSummary || ctx?.analysis?.newsroomSummary || null,
+              keyFiguresSummary: story.keyFiguresSummary || null,
+              tags: story.tags || [],
+            },
+            excludedIds,
+            manualQuery,
+          }),
+        });
+        const body = await res.json();
+        if (!res.ok) {
+          throw new Error(body.error || 'Unable to find related questions right now.');
+        }
+        const data = body as RelatedSearchResponse;
+
+        if (!manualQuery) {
+          setRelatedCache((prev) => ({ ...prev, [story.id]: data }));
+          // Persist topic group title & keywords in Firebase when newly discovered
+          if (user && story.topicGroupId && !groupRecord && data.topicTitle) {
+            try {
+              const savedGroup = await upsertTopicGroup({
+                groupId: story.topicGroupId,
+                title: data.topicTitle,
+                keywords: data.seedTerms,
+                primaryStoryId: story.id,
+                primaryQuestionKey: story.questionKey,
+                excludedQuestionKeys: [],
+              });
+              setTopicGroups((prev) => [savedGroup, ...prev.filter((g) => g.id !== savedGroup.id)]);
+              if (story.topicGroupTitle !== data.topicTitle) {
+                await updateSavedStoryFields(story.id, { topicGroupTitle: data.topicTitle });
+                setSavedStories((prev) =>
+                  prev.map((s) =>
+                    s.id === story.id ? { ...s, topicGroupTitle: data.topicTitle } : s,
+                  ),
+                );
+              }
+            } catch {
+              // Non-fatal background metadata sync
+            }
+          }
+        }
+        return data;
+      } catch (err) {
+        if (!manualQuery) {
+          setRelatedErrors((prev) => ({
+            ...prev,
+            [story.id]:
+              err instanceof Error ? err.message : 'Unable to search related documents right now.',
+          }));
+        }
+        return null;
+      } finally {
+        if (!manualQuery) {
+          setRelatedLoadingIds((prev) => {
+            const next = new Set(prev);
+            next.delete(story.id);
+            return next;
+          });
+        }
+      }
+    },
+    [relatedCache, topicGroups, user],
+  );
+
   const handleToggleBookmark = async (record: QuestionRecord) => {
     if (!user) {
-      showToast('Sign in with Google to save bookmarks.');
+      showToast('Please sign in with Google to save stories.');
       void handleSignIn();
       return;
     }
@@ -638,14 +769,25 @@ function ResearchDeskApp() {
         storyStatus: existing?.storyStatus || 'to_pitch',
         tags: existing?.tags || [],
         personalNotes: existing?.personalNotes || '',
+        storyAngles: existing?.storyAngles ?? record.analysis?.storyAngles,
+        topicGroupId: existing?.topicGroupId,
+        topicGroupTitle: existing?.topicGroupTitle,
+        matchKind: existing?.matchKind || 'primary',
       });
       setSavedStories((prev) => {
         const filtered = prev.filter((s) => s.id !== saved.id);
         return [saved, ...filtered];
       });
-      showToast(nextBookmarked ? 'Bookmarked to Saved Notes.' : 'Bookmark removed.');
+      showToast(nextBookmarked ? 'Story saved successfully!' : 'Bookmark removed.');
+      // Automatically identify related LS/RS documents in the background when saving a story
+      if (nextBookmarked) {
+        void handleFindRelatedForStory(saved, { recordContext: record });
+      }
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Unable to update bookmark.');
+      showToast(
+        getFriendlyFirestoreMessage(err, 'Unable to save story. Please try again.'),
+        true,
+      );
     }
   };
 
@@ -655,37 +797,178 @@ function ResearchDeskApp() {
     storyStatus: StoryStatus;
     tags: string[];
     personalNotes: string;
+    storyAngles: string[];
   }) => {
     if (!user) {
       throw new Error('Please sign in with Google to save notes.');
     }
-    const saved = await upsertSavedStory(payload);
+    const existing = savedByQuestionKey.get(buildQuestionKey(payload.record.id));
+    const saved = await upsertSavedStory({
+      ...payload,
+      topicGroupId: existing?.topicGroupId,
+      topicGroupTitle: existing?.topicGroupTitle,
+      matchKind: existing?.matchKind || 'primary',
+    });
     setSavedStories((prev) => {
       const filtered = prev.filter((s) => s.id !== saved.id);
       return [saved, ...filtered];
     });
+    if (payload.bookmarked && !existing?.bookmarked) {
+      void handleFindRelatedForStory(saved, { recordContext: payload.record });
+    }
+  };
+
+  const handleBookmarkRelated = async (
+    parentStory: SavedStoryRecord,
+    related: RelatedDocumentResult,
+    suggestedGroupTitle?: string,
+  ) => {
+    if (!user) {
+      showToast('Please sign in with Google to save stories.');
+      return;
+    }
+    try {
+      const groupId =
+        parentStory.topicGroupId || buildTopicGroupId(user.uid, parentStory.questionKey);
+      const groupTitle =
+        suggestedGroupTitle ||
+        parentStory.topicGroupTitle ||
+        relatedCache[parentStory.id]?.topicTitle ||
+        `${parentStory.subject.slice(0, 65)} – Related Questions`;
+
+      // Ensure TopicGroup exists in Firestore
+      const existingGroup = topicGroups.find((g) => g.id === groupId);
+      if (!existingGroup) {
+        const createdGroup = await upsertTopicGroup({
+          groupId,
+          title: groupTitle,
+          keywords: relatedCache[parentStory.id]?.seedTerms || [],
+          primaryStoryId: parentStory.id,
+          primaryQuestionKey: parentStory.questionKey,
+          excludedQuestionKeys: [],
+        });
+        setTopicGroups((prev) => [createdGroup, ...prev.filter((g) => g.id !== createdGroup.id)]);
+      }
+
+      // Ensure parent story is linked to the same group
+      if (!parentStory.topicGroupId) {
+        await updateSavedStoryFields(parentStory.id, {
+          topicGroupId: groupId,
+          topicGroupTitle: groupTitle,
+          matchKind: 'primary',
+        });
+        setSavedStories((prev) =>
+          prev.map((s) =>
+            s.id === parentStory.id
+              ? { ...s, topicGroupId: groupId, topicGroupTitle: groupTitle, matchKind: 'primary' }
+              : s,
+          ),
+        );
+      }
+
+      // Save the related PDF into the SAME topic group
+      const savedRel = await saveRelatedDocToGroup({
+        related,
+        groupId,
+        groupTitle,
+        storyStatus: parentStory.storyStatus,
+      });
+
+      setSavedStories((prev) => {
+        const filtered = prev.filter((s) => s.id !== savedRel.id);
+        return [savedRel, ...filtered];
+      });
+      showToast('Story saved to topic group!');
+    } catch (err) {
+      showToast(
+        getFriendlyFirestoreMessage(err, 'Unable to add document to topic group.'),
+        true,
+      );
+    }
+  };
+
+  const handleRemoveFromGroup = async (story: SavedStoryRecord, groupId: string) => {
+    try {
+      await updateSavedStoryFields(story.id, {
+        topicGroupId: '',
+        topicGroupTitle: '',
+        matchKind: '',
+        matchReason: '',
+      });
+      setSavedStories((prev) =>
+        prev.map((s) =>
+          s.id === story.id
+            ? { ...s, topicGroupId: '', topicGroupTitle: '', matchKind: '', matchReason: '' }
+            : s,
+        ),
+      );
+
+      const group = topicGroups.find((g) => g.id === groupId);
+      if (group) {
+        const nextExcluded = await addExcludedKeyToGroup(
+          groupId,
+          story.questionKey,
+          group.excludedQuestionKeys || [],
+        );
+        setTopicGroups((prev) =>
+          prev.map((g) =>
+            g.id === groupId ? { ...g, excludedQuestionKeys: nextExcluded } : g,
+          ),
+        );
+      }
+      showToast('Removed from topic group.');
+    } catch (err) {
+      showToast(
+        getFriendlyFirestoreMessage(err, 'Unable to update topic group.'),
+        true,
+      );
+    }
   };
 
   const handleUpdateSavedStatus = async (storyId: string, status: StoryStatus) => {
-    await updateSavedStoryFields(storyId, { storyStatus: status });
-    setSavedStories((prev) =>
-      prev.map((s) => (s.id === storyId ? { ...s, storyStatus: status } : s)),
-    );
-    showToast('Story status updated.');
+    try {
+      await updateSavedStoryFields(storyId, { storyStatus: status });
+      setSavedStories((prev) =>
+        prev.map((s) => (s.id === storyId ? { ...s, storyStatus: status } : s)),
+      );
+      showToast('Story status updated.');
+    } catch (err) {
+      showToast(getFriendlyFirestoreMessage(err, 'Unable to update story status.'), true);
+    }
   };
 
   const handleUpdateSavedNote = async (storyId: string, personalNotes: string) => {
-    await updateSavedStoryFields(storyId, { personalNotes });
-    setSavedStories((prev) =>
-      prev.map((s) => (s.id === storyId ? { ...s, personalNotes } : s)),
-    );
-    showToast('Notes updated.');
+    try {
+      await updateSavedStoryFields(storyId, { personalNotes });
+      setSavedStories((prev) =>
+        prev.map((s) => (s.id === storyId ? { ...s, personalNotes } : s)),
+      );
+      showToast('Notes saved successfully!');
+    } catch (err) {
+      showToast(getFriendlyFirestoreMessage(err, 'Unable to save notes.'), true);
+    }
+  };
+
+  const handleUpdateSavedAngles = async (storyId: string, storyAngles: string[]) => {
+    try {
+      await updateSavedStoryFields(storyId, { storyAngles });
+      setSavedStories((prev) =>
+        prev.map((s) => (s.id === storyId ? { ...s, storyAngles } : s)),
+      );
+      showToast('Story angles saved successfully!');
+    } catch (err) {
+      showToast(getFriendlyFirestoreMessage(err, 'Unable to save story angles.'), true);
+    }
   };
 
   const handleDeleteSavedStory = async (storyId: string) => {
-    await deleteSavedStory(storyId);
-    setSavedStories((prev) => prev.filter((s) => s.id !== storyId));
-    showToast('Removed from Saved Notes.');
+    try {
+      await deleteSavedStory(storyId);
+      setSavedStories((prev) => prev.filter((s) => s.id !== storyId));
+      showToast('Story removed.');
+    } catch (err) {
+      showToast(getFriendlyFirestoreMessage(err, 'Unable to delete saved story.'), true);
+    }
   };
 
   const handleSaveSnapshot = async () => {
@@ -706,16 +989,20 @@ function ResearchDeskApp() {
       setSnapshots((prev) => [snap, ...prev]);
       showToast('Session snapshot saved.');
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Unable to save snapshot.');
+      showToast(getFriendlyFirestoreMessage(err, 'Unable to save snapshot.'), true);
     } finally {
       setSnapshotBusy(false);
     }
   };
 
   const handleDeleteSnapshot = async (snapshotId: string) => {
-    await deleteResearchSnapshot(snapshotId);
-    setSnapshots((prev) => prev.filter((s) => s.id !== snapshotId));
-    showToast('Snapshot deleted.');
+    try {
+      await deleteResearchSnapshot(snapshotId);
+      setSnapshots((prev) => prev.filter((s) => s.id !== snapshotId));
+      showToast('Snapshot deleted.');
+    } catch (err) {
+      showToast(getFriendlyFirestoreMessage(err, 'Unable to delete snapshot.'), true);
+    }
   };
 
   const availableMinistries = useMemo(() => {
@@ -847,11 +1134,29 @@ function ResearchDeskApp() {
       <TopNavBar
         activeView={activeView}
         onSelectView={setActiveView}
+        howToUseOpen={howToUseOpen}
+        onOpenHowToUse={() => setHowToUseOpen((prev) => !prev)}
         user={user}
         authBusy={authBusy}
         onSignIn={() => void handleSignIn()}
         onSignOut={() => void handleSignOut()}
       />
+
+      <div
+        role="region"
+        aria-label="Welcome message"
+        className="border-b border-[#E2DBD0] bg-[#F4F0E8]"
+      >
+        <div className="max-w-[1380px] mx-auto px-4 sm:px-6 py-2.5 flex items-center gap-2.5">
+          <span
+            aria-hidden="true"
+            className="w-1.5 h-1.5 rounded-full bg-[#8B2E1E] shrink-0"
+          />
+          <p className="font-serif text-sm sm:text-[15px] font-medium text-[#1C1917] leading-snug">
+            Hi Palls, what are MPs asking? Let&apos;s dig in!
+          </p>
+        </div>
+      </div>
 
       <main className="flex-1">
         {activeView === 'desk' && (
@@ -937,9 +1242,17 @@ function ResearchDeskApp() {
             isSignedIn={Boolean(user)}
             onSignIn={() => void handleSignIn()}
             stories={savedStories}
+            topicGroups={topicGroups}
             loading={savedLoading}
+            relatedCache={relatedCache}
+            relatedLoadingIds={relatedLoadingIds}
+            relatedErrors={relatedErrors}
+            onFindRelated={handleFindRelatedForStory}
+            onBookmarkRelated={handleBookmarkRelated}
+            onRemoveFromGroup={handleRemoveFromGroup}
             onUpdateStatus={handleUpdateSavedStatus}
             onUpdateNote={handleUpdateSavedNote}
+            onUpdateAngles={handleUpdateSavedAngles}
             onDeleteStory={handleDeleteSavedStory}
           />
         )}
@@ -999,12 +1312,21 @@ function ResearchDeskApp() {
         />
       )}
 
+      <HowToUsePanel
+        open={howToUseOpen}
+        onClose={() => setHowToUseOpen(false)}
+      />
+
       {toast && (
         <div
-          role="status"
-          className="fixed bottom-6 right-6 z-50 bg-[#1C1917] text-[#FBF9F5] px-4 py-2.5 text-xs font-medium shadow-md"
+          role={toast.isError ? 'alert' : 'status'}
+          className={`fixed bottom-6 right-6 z-50 px-4 py-2.5 text-xs font-medium shadow-md max-w-sm ${
+            toast.isError
+              ? 'bg-[#8B2E1E] text-[#FBF9F5]'
+              : 'bg-[#1C1917] text-[#FBF9F5]'
+          }`}
         >
-          {toast}
+          {toast.text}
         </div>
       )}
     </div>

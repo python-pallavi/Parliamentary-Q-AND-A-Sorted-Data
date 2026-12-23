@@ -542,16 +542,22 @@ export function MastheadControls({
           <div className="flex flex-wrap items-center gap-2 font-mono text-[11px] text-[#78716C]">
             {searchMode === 'session' && (houseSelection === 'LS' || houseSelection === 'BOTH') && selectedLsInfo && (
               <span>
-                LS: {formatSessionOptionLabel(selectedLsInfo)} ({selectedLsInfo.sittingDates.length} sitting{selectedLsInfo.sittingDates.length === 1 ? '' : 's'})
+                LS: {formatSessionOptionLabel(selectedLsInfo)} · {selectedLsInfo.sittingDates.length} sitting{selectedLsInfo.sittingDates.length === 1 ? '' : 's'}
+                {typeof selectedLsInfo.questionCount === 'number'
+                  ? ` · ${selectedLsInfo.questionCount.toLocaleString('en-IN')} Q&As`
+                  : ''}
               </span>
             )}
             {searchMode === 'session' &&
               houseSelection === 'BOTH' &&
               selectedLsInfo &&
-              selectedRsInfo && <span aria-hidden="true">·</span>}
+              selectedRsInfo && <span aria-hidden="true">|</span>}
             {searchMode === 'session' && (houseSelection === 'RS' || houseSelection === 'BOTH') && selectedRsInfo && (
               <span>
-                RS: {formatSessionOptionLabel(selectedRsInfo)} ({selectedRsInfo.sittingDates.length} sitting{selectedRsInfo.sittingDates.length === 1 ? '' : 's'})
+                RS: {formatSessionOptionLabel(selectedRsInfo)} · {selectedRsInfo.sittingDates.length} sitting{selectedRsInfo.sittingDates.length === 1 ? '' : 's'}
+                {typeof selectedRsInfo.questionCount === 'number'
+                  ? ` · ${selectedRsInfo.questionCount.toLocaleString('en-IN')} Q&As`
+                  : ''}
               </span>
             )}
             {searchMode === 'date' && selectedDateIso && (

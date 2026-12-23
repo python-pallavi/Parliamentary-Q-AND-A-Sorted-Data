@@ -323,23 +323,24 @@ export function RankedLedger({
                       isSelected ? 'bg-[#F4F0E8]' : 'hover:bg-[#FBF9F5]'
                     }`}
                   >
-                    {/* 1. Rank (+ quick bookmark toggle) */}
+                    {/* 1. Rank (+ clearly visible Save / Bookmark button) */}
                     <td className="py-3.5 pl-2 pr-2 align-top whitespace-nowrap">
                       <div className="flex items-center gap-1.5">
-                        <span className="font-mono text-sm font-semibold tabular-nums text-[#1C1917]">
+                        <span className="font-mono text-sm font-semibold tabular-nums text-[#1C1917] w-5">
                           {index + 1}
                         </span>
                         <button
                           type="button"
-                          aria-label={isBookmarked ? 'Remove bookmark' : 'Bookmark story'}
+                          title={isBookmarked ? 'Saved to Saved Notes (click to remove)' : 'Save Story / Bookmark'}
+                          aria-label={isBookmarked ? 'Remove bookmark' : 'Save story'}
                           onClick={(e) => {
                             e.stopPropagation();
                             onToggleBookmark(record);
                           }}
-                          className={`p-0.5 transition-colors cursor-pointer ${
+                          className={`p-1 rounded-xs border transition-colors cursor-pointer ${
                             isBookmarked
-                              ? 'text-[#8B2E1E]'
-                              : 'text-[#CFC6B8] hover:text-[#1C1917]'
+                              ? 'bg-[#8B2E1E] border-[#8B2E1E] text-white'
+                              : 'bg-white border-[#D6CEC2] text-[#57534E] hover:border-[#8B2E1E] hover:text-[#8B2E1E]'
                           }`}
                         >
                           <Bookmark className={`w-3.5 h-3.5 ${isBookmarked ? 'fill-current' : ''}`} />

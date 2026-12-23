@@ -60,6 +60,50 @@ export function handleFirestoreError(
   throw new Error(JSON.stringify(errInfo));
 }
 
+export function getFriendlyFirestoreMessage(
+  error: unknown,
+  fallback = 'Something went wrong while saving. Please try again.',
+): string {
+  const raw = error instanceof Error ? error.message : String(error ?? '');
+  let inner = raw;
+
+  // Unwrap structured FirestoreErrorInfo JSON so raw authInfo/operationType/path never appear in UI
+  if (raw.trim().startsWith('{')) {
+    try {
+      const parsed = JSON.parse(raw) as { error?: string };
+      if (typeof parsed.error === 'string' && parsed.error.trim()) {
+        inner = parsed.error;
+      }
+    } catch {
+      inner = raw;
+    }
+  }
+
+  const lower = inner.toLowerCase();
+  if (lower.includes('sign in')) {
+    return 'Please sign in with Google to save stories and notes.';
+  }
+  if (lower.includes('permission') || lower.includes('insufficient')) {
+    if (!auth.currentUser) {
+      return 'Please sign in with Google to save stories and notes.';
+    }
+    return "Couldn't save your changes. Please sign out, sign back in, and try again.";
+  }
+  if (lower.includes('unauthenticated')) {
+    return 'Your session expired. Please sign in with Google again.';
+  }
+  if (lower.includes('quota') || lower.includes('resource-exhausted')) {
+    return 'Daily database limit reached. Please try again later.';
+  }
+  if (lower.includes('offline') || lower.includes('unavailable') || lower.includes('network')) {
+    return 'Connection lost. Please check your internet and try again.';
+  }
+  if (raw.includes('authInfo') || raw.includes('operationType')) {
+    return fallback;
+  }
+  return inner.length > 0 && inner.length <= 140 ? inner : fallback;
+}
+
 export async function testConnection(): Promise<void> {
   try {
     await getDocFromServer(doc(db, 'test', 'connection'));
